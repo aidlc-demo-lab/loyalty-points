@@ -845,6 +845,25 @@ def collect_issue_feedback(issue: Issue, stage: str, revision: int) -> tuple[lis
     return changes, others, since
 
 
+ANSWER_RE = re.compile(r"^\s*Q(\d+)\s*[:：]\s*(.+)$", re.M)
+
+
+def collect_answers(issue: Issue) -> str:
+    """整个 issue 历史里人在评论中给出的答案（`Q2: B`）。跨阶段累积：上一个 Gate 上回答的问题，
+    下一阶段的 AI 也必须看到（否则会出现"问题已回答但 AI 仍当作未决"的断档）。"""
+    rows = []
+    for c in issue.comments:
+        if is_bot_or_runner(c):
+            continue
+        for m in ANSWER_RE.finditer(c["body"]):
+            rows.append(f"- Q{m.group(1)}: {m.group(2).strip()}　（@{c['author']}，{c['createdAt']}）")
+    if not rows:
+        return ""
+    return ("\n\n#### Issue 评论中已给出的答案（全部历史，含之前阶段的问题；同一问题以最后一次为准）\n"
+            "这些答案优先于产物中的 `[假设]`。若对应的是上游阶段 questions.md 的问题，请在本阶段产物中按答案落实，"
+            "不要再把它们列为待定。\n" + "\n".join(rows))
+
+
 def render_feedback(revision: int, changes: list[str], others: list[str], extra: list[str] = (),
                     code: bool = False) -> str:
     if not (changes or others or extra):
@@ -1166,6 +1185,7 @@ def run_doc_stage(ctx: Ctx, issue: Issue, stage: str, agent: str) -> int:
 
     changes, others, _ = collect_issue_feedback(issue, stage, revision)
     feedback = render_feedback(revision, changes, others)
+    feedback += collect_answers(issue)
 
     if agent == "Copilot":
         return copilot_handoff(ctx, issue, stage, revision, feedback, branch, out_dir)
@@ -1506,6 +1526,7 @@ def run_code_stage(ctx: Ctx, issue: Issue, agent: str) -> int:
     changes, others, since = collect_issue_feedback(issue, "code", revision)
     review = gh.pr_review_feedback(pr["number"], since) if pr else []
     feedback = render_feedback(revision, changes, others, review, code=True)
+    feedback += collect_answers(issue)
 
     if agent == "Copilot":
         return copilot_handoff(ctx, issue, "code", revision, feedback, branch, None)
