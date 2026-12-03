@@ -1,0 +1,63 @@
+# =============================================================================
+# code-pr.yml —— AI 代码 PR 驱动 Unit 卡片流转
+#
+# 识别方式：PR 正文含 "AIDLC-Unit: #<Unit 号>"（本地 runner 生成代码 PR 时自动写入）。
+#   PR 打开/重新打开/转为可评审     → Unit：👤 代码评审（Waiting On=Human，Approver=开发负责人）
+#   Review 结果 = Request changes   → Unit：🤖 Bolt构建中（Waiting On=AI），Revision #+1，Gate Decision=Changes Requested
+#   Review 结果 = Approve           → Unit：Gate Decision=Approved
+#   PR 合并                          → Unit：🧪 构建测试；若该 Intent 的全部 Unit 都已完成 → Intent 也进入 🧪 构建测试
+#
+# 安全：脚本固定从默认分支检出，PR 里对 .github/aidlc 的修改不会在本工作流中执行。
+# 只处理同仓库分支发起的 PR（fork PR 拿不到 App 私钥）。
+# 逻辑代码：.github/aidlc/scripts/code-pr.js
+# =============================================================================
+name: AIDLC code PR
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, closed]
+  pull_request_review:
+    types: [submitted]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aidlc-pr-${{ github.repository }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+env:
+  AIDLC_PROJECT_OWNER: ${{ vars.AIDLC_PROJECT_OWNER }}
+  AIDLC_PROJECT_NUMBER: ${{ vars.AIDLC_PROJECT_NUMBER }}
+  AIDLC_AI_AGENT: ${{ vars.AIDLC_AI_AGENT }}
+
+jobs:
+  unit-status:
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.body, 'AIDLC-Unit:')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 检出自动化脚本（默认分支的 .github/aidlc）
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/aidlc
+          persist-credentials: false
+
+      - name: 生成 GitHub App（aidlc-bot）令牌
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ vars.AIDLC_APP_ID }}
+          private-key: ${{ secrets.AIDLC_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: 更新 Unit / Intent 卡片
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const run = require(`${process.env.GITHUB_WORKSPACE}/.github/aidlc/scripts/code-pr.js`);
+            await run({ github, context, core });

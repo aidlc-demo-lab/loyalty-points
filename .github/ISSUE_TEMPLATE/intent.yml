@@ -1,0 +1,64 @@
+name: 🎯 业务意图（Intent）
+description: 提出一个新的业务需求或倡议。提交后会自动进入 AI-DLC 看板的「💡 意图池」，由 AI 做立项分析。
+title: "[Intent] "
+labels: ["aidlc:intent"]
+type: Intent
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **请用业务语言描述，不需要写技术方案。** AI 会根据这里的内容生成立项分析、需求与用户故事，过程中可能会向您提出澄清问题。
+        提交后，您将在本 issue 下通过评论 `/approve`、`/changes <修改意见>`、`/reject` 完成各个审批节点。
+  - type: textarea
+    id: background
+    attributes:
+      label: 背景
+      description: 为什么现在要做这件事？当前遇到了什么问题或机会？
+      placeholder: 例：会员复购率连续两个季度下滑，竞品已上线积分体系……
+    validations:
+      required: true
+  - type: textarea
+    id: goals
+    attributes:
+      label: 业务目标
+      description: 做成之后希望达到什么效果？
+      placeholder: 例：会员消费可累积积分，积分可兑换优惠券，提升复购。
+    validations:
+      required: true
+  - type: textarea
+    id: users
+    attributes:
+      label: 目标用户
+      description: 谁会使用 / 受益？（可写多类角色）
+      placeholder: 例：线上商城会员；门店收银员；运营人员。
+    validations:
+      required: true
+  - type: textarea
+    id: metrics
+    attributes:
+      label: 成功指标
+      description: 用什么数字判断成功？
+      placeholder: 例：上线 3 个月内会员复购率提升 10%；积分兑换率 ≥ 20%。
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: 约束与截止日期
+      description: 预算、合规、依赖系统、上线时间等。截止日期请写成 YYYY-MM-DD，会自动填入看板的 Target Date。
+      placeholder: 例：需在 2027-03-31 前上线；积分有效期 12 个月；需符合个人信息保护要求。
+    validations:
+      required: false
+  - type: dropdown
+    id: priority
+    attributes:
+      label: 优先级
+      description: 用于看板 Business Value 排序。
+      options:
+        - P0 - 紧急（影响营收 / 合规）
+        - P1 - 高
+        - P2 - 中
+        - P3 - 低
+      default: 2
+    validations:
+      required: true

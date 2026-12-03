@@ -1,0 +1,44 @@
+name: 🐞 缺陷（Bug）
+description: 报告功能缺陷。
+title: "[Bug] "
+labels: ["bug"]
+type: Bug
+body:
+  - type: input
+    id: intent
+    attributes:
+      label: 关联 Intent
+      description: 该缺陷影响的业务意图编号（如 #1），不确定可留空。
+      placeholder: "#1"
+  - type: textarea
+    id: what
+    attributes:
+      label: 问题描述
+      description: 发生了什么？期望是什么？
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开 ...
+        2. 点击 ...
+        3. 看到 ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志 / 截图
+      render: shell
+  - type: dropdown
+    id: severity
+    attributes:
+      label: 严重程度
+      options:
+        - 高 - 核心功能不可用
+        - 中 - 有绕过方法
+        - 低 - 体验问题
+    validations:
+      required: true

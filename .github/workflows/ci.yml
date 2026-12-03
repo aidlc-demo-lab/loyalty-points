@@ -1,0 +1,44 @@
+# =============================================================================
+# ci.yml —— PR 上的自动测试（AI-DLC 3.6 Build & Test / 3.7 CI）
+#
+# 做什么：每个 PR（以及推送到 main）都用 Python 3.12 安装 requirements.txt 并运行 pytest。
+# 不加路径过滤：这样 ruleset 把 "ci / pytest" 设为必需检查时，纯文档的产物 PR 也能拿到结果，不会卡住。
+# 只用默认 GITHUB_TOKEN（只读），不需要 GitHub App。
+# =============================================================================
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pytest:
+    name: pytest
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          # requirements.txt 里没写 pytest 时兜底安装
+          python -m pytest --version >/dev/null 2>&1 || pip install pytest
+
+      - name: 运行测试
+        run: python -m pytest -q

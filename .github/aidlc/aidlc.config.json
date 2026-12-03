@@ -1,0 +1,122 @@
+{
+  "$comment": "AI-DLC GitHub 看板的单一事实来源（single source of truth）。bootstrap 脚本、GitHub Actions、本地 AI runner 都读这个文件。修改后运行 bootstrap/sync_config.py 同步到各项目仓库的 .github/aidlc/aidlc.config.json。",
+  "version": "1.0.0",
+  "aidlc_upstream": {
+    "repo": "awslabs/aidlc-workflows",
+    "ref": "v2.11.5"
+  },
+  "issue_types": [
+    { "name": "Intent",   "description": "AI-DLC 业务意图：业务方提出的一个需求/倡议", "color": "blue" },
+    { "name": "Unit",     "description": "AI-DLC Unit of Work：AI 从 Intent 拆出的可独立交付单元", "color": "purple" },
+    { "name": "Task",     "description": "Unit 下的开发任务", "color": "gray" },
+    { "name": "Bug",      "description": "缺陷", "color": "red" },
+    { "name": "Incident", "description": "运行期事件（Operation 阶段反馈）", "color": "orange" }
+  ],
+  "labels": [
+    { "name": "aidlc:intent",   "color": "1f6feb", "description": "AI-DLC Intent" },
+    { "name": "aidlc:unit",     "color": "8250df", "description": "AI-DLC Unit of Work" },
+    { "name": "aidlc:task",     "color": "6e7781", "description": "AI-DLC Task" },
+    { "name": "aidlc:incident", "color": "fb8500", "description": "运行期事件" },
+    { "name": "aidlc:artifact", "color": "0e8a16", "description": "AI 生成的 AI-DLC 产物 PR（文档）" },
+    { "name": "aidlc:code",     "color": "5319e7", "description": "AI 生成的代码 PR" },
+    { "name": "aidlc:rejected", "color": "b60205", "description": "Go/No-Go 被否决" },
+    { "name": "ai-generated",   "color": "c5def5", "description": "内容由 AI 生成，需人工审核" },
+    { "name": "needs-answers",  "color": "fbca04", "description": "AI 提出了澄清问题，等待人回答" },
+    { "name": "gate:approved:business",   "color": "c2e0c6", "description": "Gate 已获 业务发起人 批准" },
+    { "name": "gate:approved:po",         "color": "c2e0c6", "description": "Gate 已获 PO 批准" },
+    { "name": "gate:approved:architects", "color": "c2e0c6", "description": "Gate 已获 架构师 批准" }
+  ],
+  "teams": {
+    "business":  { "slug": "aidlc-business",   "name": "AI-DLC 业务发起人", "role_label": "业务发起人" },
+    "po":        { "slug": "aidlc-po",         "name": "AI-DLC PO",         "role_label": "PO" },
+    "architects":{ "slug": "aidlc-architects", "name": "AI-DLC 架构师",     "role_label": "架构师" },
+    "dev_leads": { "slug": "aidlc-dev-leads",  "name": "AI-DLC 开发负责人", "role_label": "开发负责人" },
+    "release":   { "slug": "aidlc-release",    "name": "AI-DLC 发布负责人", "role_label": "发布负责人" }
+  },
+  "statuses": [
+    { "key": "intake",       "name": "💡 意图池",          "color": "GRAY",   "phase": "Ideation",     "waiting_on": "Human", "approver": "business", "aidlc_stage": "1.1 (input)",       "description": "业务提交的 Intent，等待启动分析" },
+    { "key": "ideation_ai",  "name": "🤖 立项分析",        "color": "BLUE",   "phase": "Ideation",     "waiting_on": "AI",    "approver": null,       "aidlc_stage": "1.1-1.6",           "description": "AI 做意图捕获、范围定义、草图" },
+    { "key": "gate_go",      "name": "👤 Go/No-Go",        "color": "YELLOW", "phase": "Ideation",     "waiting_on": "Human", "approver": "business", "aidlc_stage": "1.7",               "description": "业务发起人决定是否立项" },
+    { "key": "req_ai",       "name": "🤖 需求拆解",        "color": "BLUE",   "phase": "Inception",    "waiting_on": "AI",    "approver": null,       "aidlc_stage": "2.3-2.4",           "description": "AI 生成需求与 User Stories" },
+    { "key": "gate_req",     "name": "👤 需求评审",        "color": "YELLOW", "phase": "Inception",    "waiting_on": "Human", "approver": "po",       "aidlc_stage": "2.3/2.4 gate",      "description": "PO 评审需求与故事" },
+    { "key": "design_ai",    "name": "🤖 设计与拆分",      "color": "BLUE",   "phase": "Inception",    "waiting_on": "AI",    "approver": null,       "aidlc_stage": "2.6-2.9",           "description": "AI 做领域设计、Unit 拆分、Bolt 计划" },
+    { "key": "gate_design",  "name": "👤 设计&Bolt评审",   "color": "YELLOW", "phase": "Inception",    "waiting_on": "Human", "approver": "architects+po", "aidlc_stage": "2.7 plan + 2.9 gate", "description": "架构师 + PO 评审设计与 Bolt 计划" },
+    { "key": "build_ai",     "name": "🤖 Bolt构建中",      "color": "PURPLE", "phase": "Construction", "waiting_on": "AI",    "approver": null,       "aidlc_stage": "3.1-3.5",           "description": "AI 按 Unit 生成代码与测试" },
+    { "key": "gate_code",    "name": "👤 代码评审",        "color": "YELLOW", "phase": "Construction", "waiting_on": "Human", "approver": "dev_leads","aidlc_stage": "3.5 checkpoint",    "description": "开发负责人 Review AI 生成的 PR" },
+    { "key": "test",         "name": "🧪 构建测试",        "color": "ORANGE", "phase": "Construction", "waiting_on": "AI",    "approver": null,       "aidlc_stage": "3.6-3.7",           "description": "CI 构建与测试" },
+    { "key": "gate_release", "name": "👤 上线审批",        "color": "YELLOW", "phase": "Operation",    "waiting_on": "Human", "approver": "release",  "aidlc_stage": "4.3",               "description": "发布负责人审批生产部署" },
+    { "key": "operate",      "name": "📈 运行反馈",        "color": "GREEN",  "phase": "Operation",    "waiting_on": "Human", "approver": "business", "aidlc_stage": "4.4-4.7",           "description": "上线运行、业务验收、反馈新需求" },
+    { "key": "done",         "name": "✅ 完成",            "color": "GREEN",  "phase": "Operation",    "waiting_on": "None",  "approver": null,       "aidlc_stage": "4.7 end",           "description": "完成" }
+  ],
+  "fields": [
+    { "key": "phase",         "name": "AI-DLC Phase",  "type": "SINGLE_SELECT", "options": [
+        { "name": "Ideation",     "color": "PINK" },
+        { "name": "Inception",    "color": "BLUE" },
+        { "name": "Construction", "color": "PURPLE" },
+        { "name": "Operation",    "color": "GREEN" } ] },
+    { "key": "waiting_on",    "name": "Waiting On",    "type": "SINGLE_SELECT", "options": [
+        { "name": "🤖 AI",       "value": "AI",      "color": "BLUE" },
+        { "name": "👤 Human",    "value": "Human",   "color": "YELLOW" },
+        { "name": "❓ Answers",  "value": "Answers", "color": "ORANGE" },
+        { "name": "—",           "value": "None",    "color": "GRAY" } ] },
+    { "key": "ai_agent",      "name": "AI Agent",      "type": "SINGLE_SELECT", "options": [
+        { "name": "Kiro",    "color": "PURPLE" },
+        { "name": "Copilot", "color": "BLUE" },
+        { "name": "Human",   "color": "GRAY" } ] },
+    { "key": "approver_role", "name": "Approver Role", "type": "SINGLE_SELECT", "options": [
+        { "name": "业务发起人",     "value": "business",      "color": "PINK" },
+        { "name": "PO",             "value": "po",            "color": "BLUE" },
+        { "name": "架构师+PO",      "value": "architects+po", "color": "PURPLE" },
+        { "name": "开发负责人",     "value": "dev_leads",     "color": "GREEN" },
+        { "name": "发布负责人",     "value": "release",       "color": "ORANGE" },
+        { "name": "—",              "value": "none",          "color": "GRAY" } ] },
+    { "key": "gate_decision", "name": "Gate Decision", "type": "SINGLE_SELECT", "options": [
+        { "name": "Approved",          "color": "GREEN" },
+        { "name": "Changes Requested", "color": "ORANGE" },
+        { "name": "Accepted as-is",    "color": "YELLOW" },
+        { "name": "Rejected",          "color": "RED" } ] },
+    { "key": "revision",      "name": "Revision #",     "type": "NUMBER" },
+    { "key": "business_value","name": "Business Value", "type": "NUMBER" },
+    { "key": "unit_id",       "name": "Unit ID",        "type": "TEXT" },
+    { "key": "artifact",      "name": "Artifact",       "type": "TEXT" },
+    { "key": "target_date",   "name": "Target Date",    "type": "DATE" },
+    { "key": "bolt",          "name": "Bolt",           "type": "ITERATION", "iteration": { "duration_days": 3, "count": 6, "title_prefix": "Bolt " } }
+  ],
+  "views": [
+    { "name": "① 业务全景",      "layout": "ROADMAP", "filter": "label:aidlc:intent", "group_by": "AI-DLC Phase", "visible_fields": ["Title", "Status", "AI-DLC Phase", "Business Value", "Target Date", "Sub-issues progress"] },
+    { "name": "② AI-DLC 流程板", "layout": "BOARD",   "filter": "", "vertical_group_by": "Status", "visible_fields": ["Title", "Waiting On", "AI Agent", "Approver Role", "Unit ID", "Bolt", "Sub-issues progress"] },
+    { "name": "③ 我的待审批",    "layout": "TABLE",   "filter": "waiting-on:\"👤 Human\"", "group_by": "Approver Role", "visible_fields": ["Title", "Status", "Approver Role", "Revision #", "Artifact", "Linked pull requests"] },
+    { "name": "④ Bolt 看板",     "layout": "BOARD",   "filter": "label:aidlc:unit,aidlc:task", "vertical_group_by": "Status", "group_by": "Bolt", "visible_fields": ["Title", "Unit ID", "Bolt", "AI Agent", "Linked pull requests"] },
+    { "name": "⑤ 运行与反馈",    "layout": "TABLE",   "filter": "ai-dlc-phase:Operation", "visible_fields": ["Title", "Status", "Labels", "Assignees"] }
+  ],
+  "gates": {
+    "gate_go":     { "required_teams": ["business"],          "artifact_stage": "ideation",     "on_approve": "req_ai",    "on_changes": "ideation_ai", "on_reject": "done", "allow_reject": true },
+    "gate_req":    { "required_teams": ["po"],                "artifact_stage": "requirements", "on_approve": "design_ai", "on_changes": "req_ai" },
+    "gate_design": { "required_teams": ["architects", "po"],  "artifact_stage": "design",       "on_approve": "build_ai",  "on_changes": "design_ai", "create_units": true },
+    "operate":     { "required_teams": ["business"],          "artifact_stage": null,           "on_approve": "done",      "command": "/done" }
+  },
+  "accept_as_is_after_revisions": 3,
+  "stages": {
+    "ideation":     { "ai_status": "ideation_ai", "gate_status": "gate_go",     "dir": "ideation",             "aidlc_stages": "1.1 Intent Capture, 1.4 Scope Definition, 1.6 Rough Mockups, 1.7 Approval & Handoff",
+                      "required_files": ["intent-statement.md", "scope-document.md", "initiative-brief.md", "questions.md"] },
+    "requirements": { "ai_status": "req_ai",      "gate_status": "gate_req",    "dir": "inception/requirements", "aidlc_stages": "2.3 Requirements Analysis, 2.4 User Stories",
+                      "required_files": ["requirements.md", "stories.md", "questions.md"] },
+    "design":       { "ai_status": "design_ai",   "gate_status": "gate_design", "dir": "inception/design",     "aidlc_stages": "2.6 Domain Design, 2.7 Units Generation, 2.9 Delivery Planning",
+                      "required_files": ["components.md", "decisions.md", "unit-of-work.md", "bolt-plan.md", "units.json"] },
+    "code":         { "ai_status": "build_ai",    "gate_status": "gate_code",   "dir": null,                   "aidlc_stages": "3.1 Functional Design, 3.5 Code Generation",
+                      "required_files": [] }
+  },
+  "conventions": {
+    "docs_root": "aidlc-docs",
+    "intent_dir": "aidlc-docs/intent-{number}",
+    "artifact_branch": "aidlc/intent-{number}/{stage}",
+    "code_branch": "aidlc/unit-{number}",
+    "pr_marker_intent": "AIDLC-Intent: #{number}",
+    "pr_marker_stage": "AIDLC-Stage: {stage}",
+    "pr_marker_unit": "AIDLC-Unit: #{number}",
+    "repo_variables": ["AIDLC_PROJECT_OWNER", "AIDLC_PROJECT_NUMBER", "AIDLC_AI_AGENT"],
+    "org_secrets": ["AIDLC_APP_PRIVATE_KEY"],
+    "org_variables": ["AIDLC_APP_ID"],
+    "environment": "production"
+  }
+}

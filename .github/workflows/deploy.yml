@@ -1,0 +1,201 @@
+# =============================================================================
+# deploy.yml —— 上线（AI-DLC 4.3 Deployment）：上线审批 → 模拟部署 → 运行反馈
+#
+# 触发：推送到 main（只改 aidlc-docs/** 文档时不触发），也可在 Actions 页面手动运行。
+# 三个 job：
+#   1. prepare（准备）：看板上本仓库所有「🧪 构建测试」的 Intent/Unit → 「👤 上线审批」
+#      （Waiting On=Human，Approver=发布负责人）。
+#   2. deploy（部署）：使用 production 环境 —— 需要 aidlc-release team 成员在 Actions 页面点
+#      “Review deployments → Approve” 才会继续。审批后做“模拟部署”：安装依赖、后台启动
+#      uvicorn app.main:app、curl /health 冒烟测试，并把部署摘要写到本次运行的 Summary。
+#   3. post（收尾，无论成败都运行）：成功 → Intent 进入「📈 运行反馈」（等业务验收，Approver=业务发起人），
+#      Unit 进入「✅ 完成」，并在相关 Intent 下评论部署记录（版本、审批人、冒烟结果）；
+#      失败/被拒绝/取消 → 卡片退回「🧪 构建测试」，等下次部署。
+#
+# 说明：这里是“模拟部署”，不连接 AWS；后续可把 deploy job 换成真正的部署步骤
+#       （如 aws-actions/configure-aws-credentials + ECS/Lambda 部署）。
+# 逻辑代码：.github/aidlc/scripts/deploy.js
+# =============================================================================
+name: AIDLC deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'aidlc-docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同一时间只跑一个部署，新的部署排队（不取消正在等待审批的那次）
+concurrency:
+  group: aidlc-deploy-${{ github.repository }}
+  cancel-in-progress: false
+
+env:
+  AIDLC_PROJECT_OWNER: ${{ vars.AIDLC_PROJECT_OWNER }}
+  AIDLC_PROJECT_NUMBER: ${{ vars.AIDLC_PROJECT_NUMBER }}
+  AIDLC_AI_AGENT: ${{ vars.AIDLC_AI_AGENT }}
+
+jobs:
+  prepare:
+    name: 准备上线审批
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      items: ${{ steps.board.outputs.items }}
+      count: ${{ steps.board.outputs.count }}
+    steps:
+      - name: 检出自动化脚本（默认分支的 .github/aidlc）
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/aidlc
+          persist-credentials: false
+
+      - name: 生成 GitHub App（aidlc-bot）令牌
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ vars.AIDLC_APP_ID }}
+          private-key: ${{ secrets.AIDLC_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: 构建测试 → 上线审批
+        id: board
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const { prepare } = require(`${process.env.GITHUB_WORKSPACE}/.github/aidlc/scripts/deploy.js`);
+            await prepare({ github, context, core });
+
+  deploy:
+    name: 部署到 production（模拟）
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # production 环境由 bootstrap 配置 required reviewers = aidlc-release team
+    environment: production
+    outputs:
+      health: ${{ steps.smoke.outputs.health }}
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 安装 Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安装应用依赖
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: 启动应用（后台运行 uvicorn）
+        run: |
+          nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 > uvicorn.log 2>&1 &
+          echo $! > uvicorn.pid
+          echo "uvicorn pid: $(cat uvicorn.pid)"
+
+      - name: 冒烟测试 GET /health
+        id: smoke
+        run: |
+          body=""
+          for i in $(seq 1 30); do
+            if body=$(curl -fsS http://127.0.0.1:8000/health); then
+              break
+            fi
+            body=""
+            sleep 1
+          done
+          if [ -z "$body" ]; then
+            echo "::error::/health 在 30 秒内未返回成功"
+            echo "---- uvicorn.log ----"; cat uvicorn.log || true
+            exit 1
+          fi
+          echo "health 响应: $body"
+          # 输出为单行，截断到 300 字符
+          printf 'health=%s\n' "$(printf '%s' "$body" | tr -d '\r\n' | cut -c1-300)" >> "$GITHUB_OUTPUT"
+
+      - name: 写部署摘要
+        if: always()
+        env:
+          HEALTH: ${{ steps.smoke.outputs.health }}
+          SMOKE_OUTCOME: ${{ steps.smoke.outcome }}
+          ITEMS: ${{ needs.prepare.outputs.items }}
+        run: |
+          {
+            echo "### 🚀 AI-DLC 模拟部署（production）"
+            echo ""
+            echo "| 项目 | 内容 |"
+            echo "|---|---|"
+            echo "| 版本 | \`${GITHUB_SHA::7}\` |"
+            echo "| 触发人 | @${GITHUB_ACTOR} |"
+            echo "| 时间（UTC） | $(date -u '+%Y-%m-%d %H:%M:%S') |"
+            echo "| 冒烟测试 | ${SMOKE_OUTCOME} |"
+            echo "| /health 响应 | \`${HEALTH:-无}\` |"
+            echo ""
+            echo "**本次上线的看板卡片：**"
+            echo ""
+            list=$(echo "${ITEMS:-[]}" | jq -r '.[] | "- #\(.number) \(.title)（\(.kind)）"')
+            echo "${list:-- （无）}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 停止应用
+        if: always()
+        run: |
+          if [ -f uvicorn.pid ]; then kill "$(cat uvicorn.pid)" 2>/dev/null || true; fi
+
+  post:
+    name: 更新看板并记录
+    needs: [prepare, deploy]
+    # 无论部署成功、失败还是审批被拒绝，都要更新看板（prepare 必须成功）
+    if: always() && needs.prepare.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read   # 读取本次运行的环境审批记录（谁批准了部署）
+    steps:
+      - name: 检出自动化脚本（默认分支的 .github/aidlc）
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/aidlc
+          persist-credentials: false
+
+      - name: 读取部署审批记录
+        id: approvals
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          json=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/approvals" 2>/dev/null || echo '[]')
+          {
+            echo "json<<AIDLC_EOF"
+            echo "$json"
+            echo "AIDLC_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: 生成 GitHub App（aidlc-bot）令牌
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ vars.AIDLC_APP_ID }}
+          private-key: ${{ secrets.AIDLC_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: 上线审批 → 运行反馈 / 完成，并评论部署记录
+        uses: actions/github-script@v7
+        env:
+          AIDLC_ITEMS: ${{ needs.prepare.outputs.items }}
+          DEPLOY_RESULT: ${{ needs.deploy.result }}
+          DEPLOY_HEALTH: ${{ needs.deploy.outputs.health }}
+          DEPLOY_APPROVALS: ${{ steps.approvals.outputs.json }}
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const { post } = require(`${process.env.GITHUB_WORKSPACE}/.github/aidlc/scripts/deploy.js`);
+            await post({ github, context, core });

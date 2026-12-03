@@ -1,0 +1,49 @@
+name: 📦 Unit of Work（工作单元）
+description: Intent 下可独立交付的工作单元。通常由 AI 在「设计&Bolt评审」通过后自动创建，仅在需要手工补充时使用本表单。
+title: "[U?] "
+labels: ["aidlc:unit"]
+type: Unit
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > 一般无需手工创建：设计评审 `/approve` 后，系统会根据 `units.json` 自动创建 Unit 并挂到 Intent 下。
+        > 手工创建后，请在所属 Intent 中把本 issue 添加为 sub-issue，并在看板上设置 Unit ID / Bolt。
+  - type: input
+    id: intent
+    attributes:
+      label: 所属 Intent
+      description: 填写 Intent 编号，如 #1
+      placeholder: "#1"
+    validations:
+      required: true
+  - type: input
+    id: unit_id
+    attributes:
+      label: Unit ID
+      placeholder: U4
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 描述
+      description: 这个 Unit 交付什么能力？边界是什么？
+    validations:
+      required: true
+  - type: textarea
+    id: stories
+    attributes:
+      label: 关联用户故事
+      placeholder: "- US1.1"
+  - type: textarea
+    id: depends_on
+    attributes:
+      label: 依赖
+      placeholder: "- U1"
+  - type: textarea
+    id: dod
+    attributes:
+      label: 完成定义（DoD）
+      value: |
+        - [ ] 

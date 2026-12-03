@@ -1,0 +1,72 @@
+# =============================================================================
+# gate-command.yml —— 用评论指令做“人工 Gate 审批”
+#
+# 做什么：在 Intent issue 下评论以下指令，由本工作流校验身份并推进看板：
+#   /approve            批准当前 Gate。审批人必须属于该 Gate 要求的 team；
+#                       多 team 的 Gate（设计评审 = 架构师 + PO）要每个 team 都 /approve 才通过。
+#                       通过后：合并对应的 AI 产物 PR（squash）→ 设计评审通过时按 units.json
+#                       自动创建 Unit 子 issue 并放进 Bolt → Intent 进入下一列，并回复审计记录。
+#   /changes <意见>     要求 AI 修改：退回上一个 🤖 列，Revision #+1。
+#   /accept-as-is       修订 ≥3 轮后可“接受现状”，效果等同 /approve。
+#   /reject             否决（仅 Go/No-Go 节点）：关闭产物 PR 与 Intent。
+#   /done               运行反馈阶段业务验收完成：Intent 进入 ✅ 完成并关闭。
+#
+# 规则来源：.github/aidlc/aidlc.config.json 的 gates 段（哪个状态是 Gate、需要哪些 team）。
+# 只处理 issue（不是 PR）上的评论、且 issue 带 aidlc:intent 标签；忽略机器人评论。
+# 并发：同一 issue 的指令排队执行，避免两个人同时 /approve 时互相覆盖。
+# 逻辑代码：.github/aidlc/scripts/gate-command.js
+# =============================================================================
+name: AIDLC gate command
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aidlc-issue-${{ github.repository }}-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+env:
+  AIDLC_PROJECT_OWNER: ${{ vars.AIDLC_PROJECT_OWNER }}
+  AIDLC_PROJECT_NUMBER: ${{ vars.AIDLC_PROJECT_NUMBER }}
+  AIDLC_AI_AGENT: ${{ vars.AIDLC_AI_AGENT }}
+
+jobs:
+  gate:
+    if: >-
+      ${{ !github.event.issue.pull_request &&
+      contains(github.event.issue.labels.*.name, 'aidlc:intent') &&
+      github.event.comment.user.type != 'Bot' &&
+      (startsWith(github.event.comment.body, '/approve') ||
+       startsWith(github.event.comment.body, '/changes') ||
+       startsWith(github.event.comment.body, '/reject') ||
+       startsWith(github.event.comment.body, '/accept-as-is') ||
+       startsWith(github.event.comment.body, '/done')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 检出自动化脚本（默认分支的 .github/aidlc）
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/aidlc
+          persist-credentials: false
+
+      - name: 生成 GitHub App（aidlc-bot）令牌
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ vars.AIDLC_APP_ID }}
+          private-key: ${{ secrets.AIDLC_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: 校验审批人并执行 Gate 指令
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const run = require(`${process.env.GITHUB_WORKSPACE}/.github/aidlc/scripts/gate-command.js`);
+            await run({ github, context, core });

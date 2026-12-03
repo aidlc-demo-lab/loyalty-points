@@ -1,0 +1,2 @@
+# 关闭空白 issue：所有 issue 都通过表单提交，确保自动带上 AI-DLC 标签与 Issue Type
+blank_issues_enabled: false

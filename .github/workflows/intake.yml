@@ -1,0 +1,64 @@
+# =============================================================================
+# intake.yml —— 新需求“入池”
+#
+# 做什么：
+#   - 业务方用 Issue 表单提交 Intent（自动带 aidlc:intent 标签）后，本工作流把它加入
+#     org 下的 AI-DLC Project 看板，并设置初始字段：
+#       Status=💡 意图池、Phase=Ideation、Waiting On=Human、Approver Role=业务发起人、
+#       AI Agent=repo 变量 AIDLC_AI_AGENT、Revision #=0，然后在 issue 下评论“下一步”引导语。
+#   - 运维提交 Incident（aidlc:incident）后：加入看板，Status=📈 运行反馈、Phase=Operation、
+#     Waiting On=Human；如填写了关联 Intent，则挂到该 Intent 下作为 sub-issue。
+#
+# 为什么用 GitHub App 令牌：默认的 GITHUB_TOKEN 只有仓库级权限，访问不了 org 级 Project。
+# 并发：同一个 issue 的事件排队执行（opened 与 labeled 会同时触发），脚本本身也是幂等的。
+# 逻辑代码：.github/aidlc/scripts/intake.js（公共库 .github/aidlc/lib.js）
+# =============================================================================
+name: AIDLC intake
+
+on:
+  issues:
+    types: [opened, labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aidlc-issue-${{ github.repository }}-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+env:
+  AIDLC_PROJECT_OWNER: ${{ vars.AIDLC_PROJECT_OWNER }}
+  AIDLC_PROJECT_NUMBER: ${{ vars.AIDLC_PROJECT_NUMBER }}
+  AIDLC_AI_AGENT: ${{ vars.AIDLC_AI_AGENT }}
+
+jobs:
+  intake:
+    # 只处理 Intent / Incident 两类 issue
+    if: >-
+      contains(github.event.issue.labels.*.name, 'aidlc:intent') ||
+      contains(github.event.issue.labels.*.name, 'aidlc:incident')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 检出自动化脚本（默认分支的 .github/aidlc）
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          sparse-checkout: .github/aidlc
+          persist-credentials: false
+
+      - name: 生成 GitHub App（aidlc-bot）令牌
+        id: app-token
+        uses: actions/create-github-app-token@v1
+        with:
+          app-id: ${{ vars.AIDLC_APP_ID }}
+          private-key: ${{ secrets.AIDLC_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+
+      - name: 加入看板并设置初始字段
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ steps.app-token.outputs.token }}
+          script: |
+            const run = require(`${process.env.GITHUB_WORKSPACE}/.github/aidlc/scripts/intake.js`);
+            await run({ github, context, core });

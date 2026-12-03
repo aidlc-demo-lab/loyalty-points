@@ -1,0 +1,20 @@
+# AI-DLC 审批责任（PR 中改到这些路径时，自动请求对应团队 Review）
+# 注意：组织名 aidlc-demo-lab 为沙箱值，bootstrap 生成新项目时会替换为实际 org。
+# 规则自上而下匹配，后面的规则优先级更高。
+# 团队需要对仓库有 write 权限，CODEOWNERS 才会生效。
+
+# 自动化与仓库配置 → 架构师
+/.github/                               @aidlc-demo-lab/aidlc-architects
+
+# Ideation 产物（立项分析）→ 业务发起人
+/aidlc-docs/*/ideation/                 @aidlc-demo-lab/aidlc-business
+
+# Inception 需求产物 → PO
+/aidlc-docs/*/inception/requirements/   @aidlc-demo-lab/aidlc-po
+
+# Inception 设计与 Bolt 计划 → 架构师 + PO
+/aidlc-docs/*/inception/design/         @aidlc-demo-lab/aidlc-architects @aidlc-demo-lab/aidlc-po
+
+# 应用代码与测试 → 开发负责人
+/app/                                   @aidlc-demo-lab/aidlc-dev-leads
+/tests/                                 @aidlc-demo-lab/aidlc-dev-leads

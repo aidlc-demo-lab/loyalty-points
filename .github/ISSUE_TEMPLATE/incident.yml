@@ -1,0 +1,46 @@
+name: 🚨 运行期事件（Incident）
+description: 上线后的故障、告警或用户反馈（AI-DLC Operation 阶段）。提交后自动进入看板「📈 运行反馈」。
+title: "[Incident] "
+labels: ["aidlc:incident"]
+type: Incident
+body:
+  - type: input
+    id: intent
+    attributes:
+      label: 关联 Intent
+      description: 与哪个业务意图相关？填写编号（如 #1），系统会把本事件挂到该 Intent 下。
+      placeholder: "#1"
+    validations:
+      required: false
+  - type: dropdown
+    id: severity
+    attributes:
+      label: 严重程度
+      options:
+        - Sev1 - 业务中断
+        - Sev2 - 部分功能受影响
+        - Sev3 - 轻微 / 用户反馈
+    validations:
+      required: true
+  - type: input
+    id: when
+    attributes:
+      label: 发生时间
+      placeholder: 2026-12-03 14:30（北京时间）
+  - type: textarea
+    id: impact
+    attributes:
+      label: 现象与影响
+      description: 看到了什么？影响哪些用户 / 业务？
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 监控 / 日志证据
+      render: shell
+  - type: textarea
+    id: expectation
+    attributes:
+      label: 期望处理 / 改进建议
+      description: 需要修复、回滚，还是形成新的需求（新 Intent）？
