@@ -10,7 +10,7 @@ C. 账户/流水用内存、不做持久化
 D. 暂不确定，按推荐方案（A）先做
 X. Other (please specify)
 
-[Answer]:
+[Answer]: A（来自 issue 评论 @lwjepiphany-maker）
 
 ## Q19. [架构师] 是否认可"逐笔到期批次（PointLot）+ FIFO 统一消耗"作为余额账务模型？
 背景：Q10 推荐 A（FIFO 按笔到期），本设计据此让每笔累积生成独立到期批次，兑换/过期/退货回收都按最早到期批次先扣。这是本阶段最核心的数据模型选择（ADR-004），决定能否严格实现"每笔 12 个月过期"与对账一致。
@@ -20,7 +20,7 @@ C. 改用自然月批次合并过期
 D. 暂不确定，按推荐方案（A）先做
 X. Other (please specify)
 
-[Answer]:
+[Answer]: A（来自 issue 评论 @lwjepiphany-maker）
 
 ## Q20. [架构师] 首版鉴权如何实现？
 背景：FR8.1/8.2 要求所有接口鉴权且按角色（会员/店员/运营）限定可见范围。首版是 Demo、仅后端 API，无既有身份提供方对接信息。
@@ -30,7 +30,7 @@ C. 首版不做鉴权，仅留接口占位
 D. 暂不确定，按推荐方案（A）先做
 X. Other (please specify)
 
-[Answer]:
+[Answer]: A（来自 issue 评论 @lwjepiphany-maker）
 
 ## Q21. [PO] 是否认可 Bolt 的交付顺序（骨架→兑换+配置→过期+回收）？
 背景：Bolt 1=累积与查询主链路（walking skeleton）；Bolt 2=积分兑换（US3.1，对应兑换率指标）+ 运营倍率配置（US6.1）；Bolt 3=过期清算（US4.1）+ 退货回收（US5.1）。经济价值排序是 PO 的判断，依赖关系要求 U1 必须最先。
@@ -40,7 +40,7 @@ C. 把倍率配置（US6.1）延后，Bolt 2 只做兑换
 D. 暂不确定，按推荐方案（A）先做
 X. Other (please specify)
 
-[Answer]:
+[Answer]: A（来自 issue 评论 @epiphany97）
 
 ## Q22. [PO] walking skeleton（U1）的粒度是否合适？
 背景：U1 合并了累积（US1.1）、余额查询（US2.1）、流水查询（US2.2）、鉴权（US7.1）、脱敏（US7.2），因为它们共用同一数据模型、且鉴权是这些端点可用的前提。U1 为 L 粒度（相对较大）。
@@ -50,7 +50,7 @@ C. 拆细：把鉴权（US7.1/US7.2）单独拆成一个 Unit
 D. 暂不确定，按推荐方案（A）先做
 X. Other (please specify)
 
-[Answer]:
+[Answer]: A（来自 issue 评论 @epiphany97）
 
 ## Q23. [开发负责人] 外部依赖（券目录、定时调度器、鉴权来源）首版是否以桩/模拟替代、有无阻塞？
 背景：U2 需要券目录提供"couponId→所需积分"，U3 需要定时调度器触发过期，U1 需要身份来源。首版计划均以桩/模拟替代（见 bolt-plan.md 第 4 节）。
@@ -60,4 +60,4 @@ C. 过期清算首版就要接入真实调度平台（请在 X 说明）
 D. 暂不确定，按推荐方案（A）先做
 X. Other (please specify)
 
-[Answer]:
+[Answer]: A（来自 issue 评论 @lwjepiphany-maker）
