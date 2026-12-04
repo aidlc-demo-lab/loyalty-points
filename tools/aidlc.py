@@ -845,6 +845,25 @@ def collect_issue_feedback(issue: Issue, stage: str, revision: int) -> tuple[lis
     return changes, others, since
 
 
+ANSWER_RE = re.compile(r"^\s*Q(\d+)\s*[:：]\s*(.+)$", re.M)
+
+
+def collect_answers(issue: Issue) -> str:
+    """整个 issue 历史里人在评论中给出的答案（`Q2: B`）。跨阶段累积：上一个 Gate 上回答的问题，
+    下一阶段的 AI 也必须看到（否则会出现"问题已回答但 AI 仍当作未决"的断档）。"""
+    rows = []
+    for c in issue.comments:
+        if is_bot_or_runner(c):
+            continue
+        for m in ANSWER_RE.finditer(c["body"]):
+            rows.append(f"- Q{m.group(1)}: {m.group(2).strip()}　（@{c['author']}，{c['createdAt']}）")
+    if not rows:
+        return ""
+    return ("\n\n#### Issue 评论中已给出的答案（全部历史，含之前阶段的问题；同一问题以最后一次为准）\n"
+            "这些答案优先于产物中的 `[假设]`。若对应的是上游阶段 questions.md 的问题，请在本阶段产物中按答案落实，"
+            "不要再把它们列为待定。\n" + "\n".join(rows))
+
+
 def render_feedback(revision: int, changes: list[str], others: list[str], extra: list[str] = (),
                     code: bool = False) -> str:
     if not (changes or others or extra):
@@ -1054,6 +1073,25 @@ def guard_workspace(ctx: Ctx) -> str:
     return ctx.git.current_branch()
 
 
+def manual_push(ctx: Ctx) -> bool:
+    """手动推送模式（AIDLC_PUSH_MODE=manual 或 --manual-push）：runner 只 commit，由人执行 git push，
+    再运行 `aidlc.py publish <N>` 完成开 PR / 更新看板。适用于本机有 pre-push 合规检查、需要人工确认推送的环境。"""
+    return bool(getattr(ctx.args, "manual_push", False)) or os.environ.get("AIDLC_PUSH_MODE", "").lower() == "manual"
+
+
+def pending_path(n: int) -> Path:
+    return ROOT / ".git" / f"aidlc-pending-{n}.json"
+
+
+def save_pending(ctx: Ctx, n: int, data: dict) -> None:
+    data = {**data, "sha": ctx.git.out("rev-parse", data["branch"]), "saved_at": now()}
+    pending_path(n).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    bar = "=" * 64
+    print(f"\n{bar}\n⏸  需要你执行 push（手动推送模式）\n{bar}\n"
+          f"  cd {ROOT}\n  git push -u origin {data['branch']}\n\n"
+          f"推送完成后继续：\n  python3 tools/aidlc.py publish {n}\n{bar}")
+
+
 def commit_and_push(ctx: Ctx, branch: str, allowed: Callable[[str], bool], message: str, head_before: str) -> list[str]:
     git = ctx.git
     if git.head() != head_before:
@@ -1069,8 +1107,17 @@ def commit_and_push(ctx: Ctx, branch: str, allowed: Callable[[str], bool], messa
         warn("以下文件不在允许范围内，不会提交（请检查后手动处理）：\n  " + "\n  ".join(bad))
     if not ok:
         raise RunnerError("AI 没有在允许的目录里产生任何改动，未提交。")
-    step(f"提交 {len(ok)} 个文件并推送到 origin/{branch}" + (f"（作者 {ctx.app.bot_login}）" if ctx.app else ""))
+    step(f"提交 {len(ok)} 个文件" + ("" if manual_push(ctx) else f"并推送到 origin/{branch}")
+         + (f"（作者 {ctx.app.bot_login}）" if ctx.app else ""))
     git.write("add", "--", *ok)
+    if manual_push(ctx):
+        if ctx.app:
+            git.write("-c", f"user.name={ctx.app.bot_login}", "-c", f"user.email={ctx.app.bot_email}",
+                      "commit", "-m", message)
+        else:
+            git.write("commit", "-m", message)
+        info(f"手动推送模式：已提交到本地分支 {branch}，暂不推送")
+        return ok
     if ctx.app:
         ident = ["-c", f"user.name={ctx.app.bot_login}", "-c", f"user.email={ctx.app.bot_email}"]
         git.write(*ident, "commit", "-m", message)
@@ -1138,6 +1185,7 @@ def run_doc_stage(ctx: Ctx, issue: Issue, stage: str, agent: str) -> int:
 
     changes, others, _ = collect_issue_feedback(issue, stage, revision)
     feedback = render_feedback(revision, changes, others)
+    feedback += collect_answers(issue)
 
     if agent == "Copilot":
         return copilot_handoff(ctx, issue, stage, revision, feedback, branch, out_dir)
@@ -1185,6 +1233,11 @@ def run_doc_stage(ctx: Ctx, issue: Issue, stage: str, agent: str) -> int:
 
         commit_and_push(ctx, branch, lambda f: f.startswith(out_dir + "/"),
                         f"aidlc(intent-{n}): {stage} 产物 (revision {revision}) [{agent}]", head_before)
+        if manual_push(ctx):
+            save_pending(ctx, n, {"kind": "doc", "stage": stage, "branch": branch, "out_dir": out_dir,
+                                  "revision": revision, "agent": agent, "feedback": feedback,
+                                  "summary": ai_summary(tail), "existed": existed})
+            return 0
         pr = upsert_doc_pr(ctx, issue, stage, branch, out_dir, read_wt, revision, agent, feedback, ai_summary(tail), existed)
         publish_doc_gate(ctx, issue, stage, pr, branch, out_dir, read_wt, revision, agent)
     finally:
@@ -1473,6 +1526,7 @@ def run_code_stage(ctx: Ctx, issue: Issue, agent: str) -> int:
     changes, others, since = collect_issue_feedback(issue, "code", revision)
     review = gh.pr_review_feedback(pr["number"], since) if pr else []
     feedback = render_feedback(revision, changes, others, review, code=True)
+    feedback += collect_answers(issue)
 
     if agent == "Copilot":
         return copilot_handoff(ctx, issue, "code", revision, feedback, branch, None)
@@ -1507,58 +1561,13 @@ def run_code_stage(ctx: Ctx, issue: Issue, agent: str) -> int:
         passed, test_out = run_pytest()
         files = commit_and_push(ctx, branch, lambda f: f.startswith(ALLOWED_CODE_PATHS),
                                 f"aidlc(unit-{n}): {issue.title} (revision {revision}) [{agent}]", head_before)
-
-        body = "\n".join([
-            cfg.marker("pr_marker_unit", number=n),
-            f"Closes #{n}",
-            *( [cfg.marker("pr_marker_intent", number=intent_no)] if intent_no else []),
-            "",
-            f"> 本 PR 由 AI（{agent}）生成，执行 AI-DLC 阶段：{st['aidlc_stages']}。请开发负责人 Review。",
-            "",
-            "## 测试结果",
-            f"`pytest -q`：{'通过' if passed else '**失败**（PR 保持 draft，请查看下方输出）'}",
-            "```text", test_out[-6000:], "```",
-            "",
-            "## 改动文件", file_list(files),
-            "",
-            f"## 修订信息（Revision #{revision}）", feedback,
-            *( ["", "## AI 运行总结", "```text", ai_summary(tail), "```"] if ai_summary(tail) else []),
-            "",
-            "## 审核清单",
-            "- [ ] 只实现了本 Unit 的范围，符合设计文档与 ADR",
-            "- [ ] 每条验收标准（AC）都有测试",
-            "- [ ] 无硬编码密钥 / 敏感信息",
-            "", f"<sub>由 `tools/aidlc.py` 于 {now()} 生成</sub>",
-        ])
-        labels = ["aidlc:code", "ai-generated"]
-        title = f"{issue.title}（Unit #{n}）"
-        if pr:
-            step(f"更新已有代码 PR #{pr['number']}")
-            gh.update_pr(pr, title, body, labels)
-            gh.set_pr_draft(pr, draft=not passed)
-        else:
-            step("创建代码 PR" + ("（draft，测试未通过）" if not passed else ""))
-            pr = gh.create_pr(branch, base, title, body, labels, draft=not passed)
-        info(f"PR：{pr['url']}")
-
-        if passed:
-            step(f"看板：{cfg.status_name(st['gate_status'])}（等待开发负责人 Review）")
-            gh.set_status(issue, st["gate_status"])
-        else:
-            step("看板：测试未通过，保持 AI 构建状态，Waiting On = Human（需要开发者介入）")
-            gh.set_field(issue, "waiting_on", "Human")
-        gh.set_field(issue, "artifact", pr["url"])
-        gh.comment(n, "\n".join([
-            "<!-- aidlc-runner stage=code -->",
-            f"### AI 已完成 Unit 代码生成（Revision #{revision}，{agent}）",
-            f"- 代码 PR：{pr['url']}",
-            f"- 测试：{'pytest 全部通过' if passed else 'pytest **失败**，PR 为 draft，需要开发者介入'}",
-            f"- 改动 {len(files)} 个文件",
-            "",
-            "**下一步**：开发负责人在 PR 上 Review（Approve 后合并；Request changes 后重新运行 "
-            f"`python tools/aidlc.py run {n}`）。",
-        ]))
-        print(f"\n完成：Unit #{n} 代码 PR {pr['url']}（测试{'通过' if passed else '失败'}）")
+        d = {"kind": "code", "branch": branch, "base": base, "intent_no": intent_no, "revision": revision,
+             "agent": agent, "feedback": feedback, "summary": ai_summary(tail), "passed": passed,
+             "test_out": test_out[-6000:], "files": files}
+        if manual_push(ctx):
+            save_pending(ctx, n, d)
+            return 0
+        publish_code_pr(ctx, issue, d, pr)
     finally:
         if not ctx.dry and orig_branch and orig_branch != "HEAD":
             if not git.dirty_files():
@@ -1567,6 +1576,67 @@ def run_code_stage(ctx: Ctx, issue: Issue, agent: str) -> int:
             else:
                 warn(f"工作区仍有改动，停留在分支 {git.current_branch()}。")
     return 0
+
+
+def publish_code_pr(ctx: Ctx, issue: Issue, d: dict, pr: dict | None) -> None:
+    """代码 PR：创建/更新 PR、推进 Unit 看板状态、评论。push 之后执行（自动或手动推送均可）。"""
+    cfg, gh = ctx.cfg, ctx.gh
+    n = issue.number
+    st = cfg.stages["code"]
+    branch, base, intent_no, revision, agent = d["branch"], d["base"], d["intent_no"], d["revision"], d["agent"]
+    feedback, passed, test_out, files, summary = d["feedback"], d["passed"], d["test_out"], d["files"], d["summary"]
+
+    body = "\n".join([
+        cfg.marker("pr_marker_unit", number=n),
+        f"Closes #{n}",
+        *( [cfg.marker("pr_marker_intent", number=intent_no)] if intent_no else []),
+        "",
+        f"> 本 PR 由 AI（{agent}）生成，执行 AI-DLC 阶段：{st['aidlc_stages']}。请开发负责人 Review。",
+        "",
+        "## 测试结果",
+        f"`pytest -q`：{'通过' if passed else '**失败**（PR 保持 draft，请查看下方输出）'}",
+        "```text", test_out[-6000:], "```",
+        "",
+        "## 改动文件", file_list(files),
+        "",
+        f"## 修订信息（Revision #{revision}）", feedback,
+        *( ["", "## AI 运行总结", "```text", summary, "```"] if summary else []),
+        "",
+        "## 审核清单",
+        "- [ ] 只实现了本 Unit 的范围，符合设计文档与 ADR",
+        "- [ ] 每条验收标准（AC）都有测试",
+        "- [ ] 无硬编码密钥 / 敏感信息",
+        "", f"<sub>由 `tools/aidlc.py` 于 {now()} 生成</sub>",
+    ])
+    labels = ["aidlc:code", "ai-generated"]
+    title = f"{issue.title}（Unit #{n}）"
+    if pr:
+        step(f"更新已有代码 PR #{pr['number']}")
+        gh.update_pr(pr, title, body, labels)
+        gh.set_pr_draft(pr, draft=not passed)
+    else:
+        step("创建代码 PR" + ("（draft，测试未通过）" if not passed else ""))
+        pr = gh.create_pr(branch, base, title, body, labels, draft=not passed)
+    info(f"PR：{pr['url']}")
+
+    if passed:
+        step(f"看板：{cfg.status_name(st['gate_status'])}（等待开发负责人 Review）")
+        gh.set_status(issue, st["gate_status"])
+    else:
+        step("看板：测试未通过，保持 AI 构建状态，Waiting On = Human（需要开发者介入）")
+        gh.set_field(issue, "waiting_on", "Human")
+    gh.set_field(issue, "artifact", pr["url"])
+    gh.comment(n, "\n".join([
+        "<!-- aidlc-runner stage=code -->",
+        f"### AI 已完成 Unit 代码生成（Revision #{revision}，{agent}）",
+        f"- 代码 PR：{pr['url']}",
+        f"- 测试：{'pytest 全部通过' if passed else 'pytest **失败**，PR 为 draft，需要开发者介入'}",
+        f"- 改动 {len(files)} 个文件",
+        "",
+        "**下一步**：开发负责人在 PR 上 Review（Approve 后合并；Request changes 后重新运行 "
+        f"`python tools/aidlc.py run {n}`）。",
+    ]))
+    print(f"\n完成：Unit #{n} 代码 PR {pr['url']}（测试{'通过' if passed else '失败'}）")
 
 
 # ---------------------------------------------------------------------------
@@ -1649,6 +1719,33 @@ def cmd_run(args: argparse.Namespace) -> int:
     raise RunnerError(f"issue #{issue.number} 没有 aidlc:intent / aidlc:unit 标签，runner 不处理（标签：{issue.labels}）。")
 
 
+def cmd_publish(args: argparse.Namespace) -> int:
+    """手动推送之后：确认远端分支已是本地提交，然后开/更新 PR、推进看板、评论。"""
+    ctx = make_ctx(args)
+    n = args.number
+    path = pending_path(n)
+    if not path.exists():
+        raise RunnerError(f"没有找到 #{n} 的待发布记录（{path.name}）。请先运行 `python3 tools/aidlc.py run {n}`。")
+    d = json.loads(path.read_text(encoding="utf-8"))
+    branch = d["branch"]
+    remote = ctx.git.out("ls-remote", "--heads", "origin", branch, check=False).split()
+    if not remote or remote[0] != d["sha"]:
+        raise RunnerError(f"远端分支 origin/{branch} 还不是本地提交 {d['sha'][:8]}，请先执行：\n  git push -u origin {branch}")
+    ctx.git.write("fetch", "origin", branch, check=False)
+    issue = ctx.gh.issue(n)
+    step(f"已确认推送：origin/{branch} @ {d['sha'][:8]}，继续发布")
+    if d["kind"] == "doc":
+        read = lambda p: ctx.git.show(f"origin/{branch}", p)
+        pr = upsert_doc_pr(ctx, issue, d["stage"], branch, d["out_dir"], read, d["revision"], d["agent"],
+                           d["feedback"], d["summary"], d["existed"])
+        publish_doc_gate(ctx, issue, d["stage"], pr, branch, d["out_dir"], read, d["revision"], d["agent"])
+    else:
+        publish_code_pr(ctx, issue, d, ctx.gh.find_pr(branch))
+    if not ctx.dry:
+        path.unlink()
+    return 0
+
+
 def cmd_finalize(args: argparse.Namespace) -> int:
     ctx = make_ctx(args)
     issue = ctx.gh.issue(args.number)
@@ -1695,6 +1792,8 @@ def build_parser() -> argparse.ArgumentParser:
                 "  python tools/aidlc.py run 1 --dry-run --offline --fake-status req_ai\n"
                 "  python tools/aidlc.py run 1 --agent copilot # 指派给 GitHub Copilot（客户 GHEC 环境）\n"
                 "  python tools/aidlc.py finalize 1            # Copilot 产物 PR 就绪后推进到 Gate\n"
+                "  python tools/aidlc.py run 1 --manual-push   # 只 commit，人工 git push 后再 publish\n"
+                "  python tools/aidlc.py publish 1             # 手动推送完成后继续\n"
                 "  python tools/aidlc.py status 1"))
     p.add_argument("--config", help="aidlc.config.json 路径（默认 .github/aidlc/aidlc.config.json）")
     sub = p.add_subparsers(dest="command", required=True)
@@ -1712,7 +1811,13 @@ def build_parser() -> argparse.ArgumentParser:
     common(r)
     r.add_argument("--timeout", type=int, default=30, help="Kiro 单次运行超时（分钟，默认 30）")
     r.add_argument("--kiro-model", default=os.environ.get("AIDLC_KIRO_MODEL"), help="传给 kiro-cli --model")
+    r.add_argument("--manual-push", action="store_true",
+                   help="只 commit 不 push，由人执行 git push 后再运行 publish（也可设 AIDLC_PUSH_MODE=manual）")
     r.set_defaults(func=cmd_run)
+
+    pb = sub.add_parser("publish", help="（手动推送模式）git push 之后：开/更新 PR、推进看板、评论")
+    common(pb)
+    pb.set_defaults(func=cmd_publish)
 
     f = sub.add_parser("finalize", help="（Copilot 路径）为已打开的产物 PR 补标记/标签，并把 Intent 推进到 Gate")
     common(f)
