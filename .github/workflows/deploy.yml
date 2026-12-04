@@ -41,6 +41,8 @@ env:
 jobs:
   prepare:
     name: 准备上线审批
+    # 仓库刚由模板生成、bootstrap 还没写入 repo variables 时直接跳过（避免首个提交报错）
+    if: vars.AIDLC_PROJECT_NUMBER != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -48,7 +50,7 @@ jobs:
       count: ${{ steps.board.outputs.count }}
     steps:
       - name: 检出自动化脚本（默认分支的 .github/aidlc）
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: .github/aidlc
@@ -56,7 +58,7 @@ jobs:
 
       - name: 生成 GitHub App（aidlc-bot）令牌
         id: app-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v2
         with:
           app-id: ${{ vars.AIDLC_APP_ID }}
           private-key: ${{ secrets.AIDLC_APP_PRIVATE_KEY }}
@@ -64,7 +66,7 @@ jobs:
 
       - name: 构建测试 → 上线审批
         id: board
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           github-token: ${{ steps.app-token.outputs.token }}
           script: |
@@ -74,6 +76,8 @@ jobs:
   deploy:
     name: 部署到 production（模拟）
     needs: prepare
+    # 没有处于「🧪 构建测试」的 Intent/Unit（如平台自身的 chore PR）时不触发上线审批
+    if: needs.prepare.outputs.count != '0'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # production 环境由 bootstrap 配置 required reviewers = aidlc-release team
@@ -82,10 +86,10 @@ jobs:
       health: ${{ steps.smoke.outputs.health }}
     steps:
       - name: 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: 安装 Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
@@ -161,7 +165,7 @@ jobs:
       actions: read   # 读取本次运行的环境审批记录（谁批准了部署）
     steps:
       - name: 检出自动化脚本（默认分支的 .github/aidlc）
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: .github/aidlc
@@ -181,14 +185,14 @@ jobs:
 
       - name: 生成 GitHub App（aidlc-bot）令牌
         id: app-token
-        uses: actions/create-github-app-token@v1
+        uses: actions/create-github-app-token@v2
         with:
           app-id: ${{ vars.AIDLC_APP_ID }}
           private-key: ${{ secrets.AIDLC_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
 
       - name: 上线审批 → 运行反馈 / 完成，并评论部署记录
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         env:
           AIDLC_ITEMS: ${{ needs.prepare.outputs.items }}
           DEPLOY_RESULT: ${{ needs.deploy.result }}

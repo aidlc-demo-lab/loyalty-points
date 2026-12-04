@@ -93,6 +93,50 @@ module.exports = async ({ github, context, core }) => {
     return '';
   }
 
+  // ---- 把 issue 评论里的答案（`Q2: B`）回填到产物 PR 的 questions.md ----------------
+  // 人习惯在 issue 下直接回答；Gate 通过前写回 `[Answer]:`，保证合并进 main 的产物是"已回答"状态，
+  // 下游阶段的 AI 读到的就是最终答案（AI-DLC：问题文件是事实来源）。
+  let remainingUnanswered = null; // null = 未检查
+  async function backfillAnswers(pr) {
+    const qPath = `${aidlc.renderTemplate(cfg.conventions.intent_dir, { number: N })}/${cfg.stages[gate.artifact_stage].dir}/questions.md`;
+    const comments = await github.paginate(github.rest.issues.listComments, { owner, repo, issue_number: N, per_page: 100 });
+    const answers = new Map();
+    for (const c of comments) {
+      if (!c.user || c.user.type === 'Bot') continue;
+      for (const m of (c.body || '').matchAll(/^\s*Q(\d+)\s*[:：]\s*(.+)$/gm)) answers.set(Number(m[1]), `${m[2].trim()}（来自 issue 评论 @${c.user.login}）`);
+    }
+    let file;
+    try {
+      file = await github.rest.repos.getContent({ owner, repo, path: qPath, ref: pr.head.ref });
+    } catch (e) { core.info(`未找到 ${qPath}，跳过答案回填`); return 0; }
+    const text = Buffer.from(file.data.content, 'base64').toString('utf8');
+    let filled = 0;
+    // 按 "## Qn." 切段，只填空的 [Answer]:
+    const out = text.split(/(?=^##\s*Q\d+\.)/m).map((sec) => {
+      const h = sec.match(/^##\s*Q(\d+)\./);
+      if (!h || !answers.has(Number(h[1]))) return sec;
+      return sec.replace(/^\[Answer\]:[ \t]*$/m, () => { filled++; return `[Answer]: ${answers.get(Number(h[1]))}`; });
+    }).join('');
+    remainingUnanswered = (out.match(/^\[Answer\]:[ \t]*$/gm) || []).length;
+    if (!filled) return 0;
+    await github.rest.repos.createOrUpdateFileContents({
+      owner, repo, path: qPath, branch: pr.head.ref, sha: file.data.sha,
+      message: `aidlc(intent-${N}): 回填 issue 评论中的 ${filled} 个答案到 questions.md`,
+      content: Buffer.from(out, 'utf8').toString('base64'),
+    });
+    return filled;
+  }
+
+  async function mergeWithRetry(pr, params) {
+    for (let i = 0; i < 5; i++) {
+      try { return await github.rest.pulls.merge(params); } catch (e) {
+        // 刚回填完答案时 PR 可合并性还在重新计算（405/409），稍等重试
+        if (i < 4 && [405, 409].includes(e.status)) { await new Promise((r) => setTimeout(r, 4000)); continue; }
+        throw e;
+      }
+    }
+  }
+
   // ---- 通过 Gate ----------------------------------------------------------
   async function passGate(decision) {
     const decisionName = decision; // Gate Decision 选项名：Approved / Accepted as-is
@@ -122,8 +166,10 @@ module.exports = async ({ github, context, core }) => {
           return;
         }
       }
+      const filled = await backfillAnswers(pr);
+      if (filled) core.info(`已回填 ${filled} 个答案到 questions.md`);
       try {
-        await github.rest.pulls.merge({
+        await mergeWithRetry(pr, {
           owner, repo, pull_number: pr.number, merge_method: 'squash',
           commit_title: `${pr.title} (#${pr.number})`,
           commit_message: `Gate「${statusName(statusKey)}」${decisionName} by @${actor}（${roles}）`,
@@ -147,6 +193,10 @@ module.exports = async ({ github, context, core }) => {
     await aidlc.setField(itemId, 'revision', 0);
     await aidlc.clearGateLabels(N);
 
+    if (remainingUnanswered === 0) {
+      // 本阶段问题已全部回答：去掉 needs-answers
+      await github.rest.issues.removeLabel({ owner, repo, issue_number: N, name: 'needs-answers' }).catch(() => {});
+    }
     const labelsNow = await aidlc.listLabelNames(N);
     const rows = [
       `### ✅ Gate 通过：${statusName(statusKey)}`,
