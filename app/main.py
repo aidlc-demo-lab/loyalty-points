@@ -5,7 +5,11 @@
 """
 from fastapi import FastAPI
 
+from app.routers.points import router as points_router
+
 app = FastAPI(title="会员积分系统", version="0.1.0")
+
+app.include_router(points_router)
 
 
 @app.get("/health")
