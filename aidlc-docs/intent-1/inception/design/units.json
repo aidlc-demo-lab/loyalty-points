@@ -1,0 +1,116 @@
+{
+  "units": [
+    {
+      "id": "U1",
+      "title": "积分账户、累积与查询",
+      "description": "walking skeleton，最小可运行端到端切片与其余 Unit 的共用基座。建立数据模型 Account(memberId, balance)、LedgerEntry(ledgerId, memberId, type[accrue|redeem|expire|reverse], points带符号, balanceAfter, refId, occurredAt)、PointLot(lotId, memberId, sourceOrderId, originalPoints, remainingPoints, earnedAt, expireAt, status)，用 SQLite 持久化（测试用内存库），并实现统一的 FIFO 批次消耗原语（按最早到期批次扣减 N 积分）供后续 Unit 复用。端点：POST /points/accrue（入参 {memberId, orderId, amount, occurredAt}，以 orderId 幂等重复返回首次结果，账户不存在自动建户，按 floor(amount×rate) 算分、rate 默认 1.0，写 accrue 流水并建批次 expireAt=occurredAt+12 个月，入参非法拒绝，返回 {pointsEarned, balance, ledgerId, expireAt}）；GET /points/balance?memberId=（返回 {memberId, balance} 且 balance≥0）；GET /points/ledger?memberId=（分页倒序，默认单页≤50）。鉴权横切：所有端点强制鉴权，会员仅能访问本人、店员可按 memberId 查询但返回脱敏摘要、日志 memberId 脱敏。不变量：余额=Σ流水points=Σ批次remainingPoints 且不为负。保留既有 /health 接口与测试。边界：不含兑换/过期/回收/倍率写入端点，倍率只读默认值 1.0。",
+      "stories": ["US1.1", "US2.1", "US2.2", "US7.1", "US7.2"],
+      "depends_on": [],
+      "bolt": 1,
+      "complexity": "L",
+      "definition_of_done": [
+        "POST /points/accrue 返回 201 且余额正确增加、生成 accrue 流水与 expireAt=occurredAt+12 个月，测试覆盖 AC1.1.1/AC1.1.2/AC1.1.4",
+        "同一 orderId 重复推送不重复累积、返回首次结果，测试覆盖 AC1.1.3；amount 非法或缺字段返回校验错误且无流水，测试覆盖 AC1.1.5",
+        "GET /points/balance 返回 {memberId, balance} 且 balance>=0，测试覆盖 AC2.1.1；会员查询他人被拒，测试覆盖 AC2.1.2",
+        "GET /points/ledger 分页倒序返回流水项含 type/points带符号/balanceAfter，店员查询仅返回脱敏摘要，测试覆盖 AC2.2.1/AC2.2.2/AC2.2.3",
+        "未鉴权请求被拒（401/403），测试覆盖 AC7.1.1；日志与响应不含敏感明文、memberId 脱敏，测试覆盖 US7.2",
+        "余额恒等于流水净额且不为负；既有 /health 测试与全部新增测试 pytest -q 全绿"
+      ]
+    },
+    {
+      "id": "U2",
+      "title": "积分兑换优惠券",
+      "description": "实现 POST /points/redeem，入参 {memberId, couponId, requestId?}。所需积分数由既有优惠券目录按 couponId 提供（首版以桩/映射实现，券发放与核销不在本系统）。流程：校验账户可用余额是否≥所需积分，不足则拒绝并返回『积分不足』且不扣减、不生成记录；充足则调用 U1 的 FIFO 消耗原语按最早到期批次扣分、PointsAccount 减额、写 redeem 流水（points 为负、带 balanceAfter），生成 Redemption{redemptionId, memberId, couponId, pointsSpent, requestId, status}，返回 {redemptionId, pointsSpent, balance}。以 requestId 为幂等键、缺省时按 (memberId, couponId) 短时间窗口去重，重复提交不重复扣分。边界：不生成/核销券、不定价，照券目录值扣分；扣分必须走 U1 统一 FIFO 原语，禁止自行实现扣减；余额不为负。",
+      "stories": ["US3.1"],
+      "depends_on": ["U1"],
+      "bolt": 2,
+      "complexity": "M",
+      "definition_of_done": [
+        "余额充足时 POST /points/redeem 返回 200/201、按 FIFO 扣分、生成 redemptionId 与 redeem 流水、余额正确减少，测试覆盖 AC3.1.1/AC3.1.3",
+        "余额不足时返回『积分不足』错误且不扣减、不生成记录，测试覆盖 AC3.1.2",
+        "同一 requestId（或缺省时同一 (memberId,couponId) 短窗）重复提交不重复扣分，测试覆盖 AC3.1.4",
+        "仅生成兑换记录/券标识，不做券发放核销，测试覆盖 AC3.1.5；pytest -q 全绿"
+      ]
+    },
+    {
+      "id": "U3",
+      "title": "积分过期清算",
+      "description": "实现内部过期清算任务（非对外业务 API，可由内部触发端点或定时函数驱动）。扫描 expireAt<now 且 remainingPoints>0 的 PointLot，按 FIFO（最早到期先过期）使其过期：委托 PointsAccount 减额、PointsLedger 写 expire 流水（points 为负）、把批次 remainingPoints 置 0 且 status=expired。任务可重复运行且幂等——同一批次不重复过期（以 status/remainingPoints 为准）；过期后账户余额不为负。边界：不处理退货差额（属 U4），不改变未到期批次；复用 U1 的批次与流水模型及 FIFO 口径。",
+      "stories": ["US4.1"],
+      "depends_on": ["U1"],
+      "bolt": 3,
+      "complexity": "M",
+      "definition_of_done": [
+        "对已过 expireAt 且有余量的批次运行清算任务后使其过期、减少余额并生成 expire 流水，测试覆盖 AC4.1.1",
+        "多笔到期按 FIFO 最早到期先过期，测试覆盖 AC4.1.2",
+        "清算任务重复运行时同一批次不重复过期（幂等可重跑），测试覆盖 AC4.1.3",
+        "过期后账户余额不为负，测试覆盖 AC4.1.4；pytest -q 全绿"
+      ]
+    },
+    {
+      "id": "U4",
+      "title": "退货回收积分",
+      "description": "实现 POST /points/reverse，入参 {memberId, orderId, refundAmount}。按 orderId 关联 U1 累积时保存的 OrderAccrual 原记录（原消费金额与原累积积分）。按 floor(原积分 × refundAmount/原金额) 计算应回收积分。可用余额足额则全额扣回、shortfall=0；不足（对应积分已被兑换或已过期）则调用 U1 的 FIFO 原语扣到 0 为止、余额不为负，差额记入 shortfall 仅记录不追讨。写 reverse 流水（points 为负），生成 Reversal{reversalId, orderId, memberId, refundAmount, pointsReversed, shortfall}，返回 {pointsReversed, balance, shortfall}。以 orderId 为幂等键，同一退货重复推送不重复回收。边界：不追讨 shortfall、不允许负余额；扣回走 U1 统一 FIFO 原语；依赖 U1 的 OrderAccrual 记录存在。",
+      "stories": ["US5.1"],
+      "depends_on": ["U1"],
+      "bolt": 3,
+      "complexity": "M",
+      "definition_of_done": [
+        "按 floor(原积分×refundAmount/原金额) 计算应回收并关联到 orderId 原累积，测试覆盖 AC5.1.1",
+        "可用余额足够时全额按 FIFO 扣回、生成 reverse 流水、返回 shortfall=0，测试覆盖 AC5.1.2",
+        "对应积分已兑换/已过期导致余额不足时扣到 0 为止、余额不为负、差额记入 shortfall 仅记录，测试覆盖 AC5.1.3",
+        "同一 orderId 退货重复推送不重复回收（幂等），测试覆盖 AC5.1.4；pytest -q 全绿"
+      ]
+    },
+    {
+      "id": "U5",
+      "title": "运营倍率配置",
+      "description": "实现 PUT /config/accrual-rate，入参 {rate}，仅运营角色可调用。保存全局单一倍率并返回 {rate, updatedAt}，未配置时默认 1.0。倍率变更仅对变更之后发生的消费累积生效、不回溯重算历史流水。记录变更历史 RateChange{changeId, oldRate, newRate, changedAt, changedBy} 供审计。U1 的累积端点已从 RateConfig 读取倍率（默认 1.0），本 Unit 把默认值升级为可配置值，不改变累积端点的对外契约。边界：全局单一倍率、不区分渠道/品类；不回溯历史。",
+      "stories": ["US6.1"],
+      "depends_on": ["U1"],
+      "bolt": 2,
+      "complexity": "S",
+      "definition_of_done": [
+        "PUT /config/accrual-rate 保存倍率并返回 {rate, updatedAt}，未配置时累积用默认 1.0，测试覆盖 AC6.1.1",
+        "倍率变更后之后的累积用新倍率、变更前历史流水不回溯，测试覆盖 AC6.1.2",
+        "每次变更记录 RateChange 历史（值/时间/操作者）供审计，测试覆盖 AC6.1.3",
+        "仅运营角色可配置、其他角色被拒；pytest -q 全绿"
+      ]
+    }
+  ],
+  "bolts": [
+    {
+      "bolt": 1,
+      "units": ["U1"],
+      "goal": "交付 walking skeleton：累积→查询端到端主链路，建立账户/流水/逐笔到期批次数据模型与 FIFO 基座，并内建鉴权与角色可见性/脱敏。",
+      "definition_of_done": [
+        "POST /points/accrue、GET /points/balance、GET /points/ledger 可运行且端到端打通，余额=Σ流水、不为负",
+        "鉴权生效：未授权被拒、会员仅本人、店员脱敏查询",
+        "既有 /health 保持可用；pytest -q 全绿；可部署演示累积一笔并查到余额与流水"
+      ],
+      "walking_skeleton": true
+    },
+    {
+      "bolt": 2,
+      "units": ["U2", "U5"],
+      "goal": "交付兑换价值闭环（积分兑换优惠券）与运营可配置的全局倍率。",
+      "definition_of_done": [
+        "POST /points/redeem 可 FIFO 扣分兑换、余额不足拒绝、requestId 幂等",
+        "PUT /config/accrual-rate 可配置倍率、记录变更历史、仅对后续累积生效",
+        "pytest -q 全绿；可演示改倍率后新累积翻倍并用积分兑换一张券"
+      ],
+      "walking_skeleton": false
+    },
+    {
+      "bolt": 3,
+      "units": ["U3", "U4"],
+      "goal": "交付账务正确性能力：积分过期清算与退货按比例回收，保证 12 个月过期口径与账实一致。",
+      "definition_of_done": [
+        "过期清算任务按 FIFO 过期、写 expire 流水、可重跑幂等、余额不为负",
+        "POST /points/reverse 按比例 FIFO 扣回、shortfall 记录、orderId 幂等、余额不为负",
+        "pytest -q 全绿；可演示过期清算与对已部分兑换订单的退货回收（含 shortfall）"
+      ],
+      "walking_skeleton": false
+    }
+  ]
+}
