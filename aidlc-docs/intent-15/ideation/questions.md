@@ -10,7 +10,7 @@ C. 暂无历史数据，上线后首月作为基线，第 2–3 月对比
 D. 暂不确定，按推荐方案（A）先做并预留埋点
 X. Other (please specify)
 
-[Answer]:
+[Answer]: A（来自 issue 评论 @epiphany97）
 
 ## Q4. [业务发起人] 首版是否只做"查询即将过期积分"，不含主动提醒/触达？
 背景：Intent 写"为后续过期前提醒营销触达打基础"，暗示触达是后续能力。需确认首版范围，否则投入与工期会被低估。
@@ -20,7 +20,7 @@ C. 首版做查询，并额外提供一个"可被营销系统调用的即将过�
 D. 暂不确定，按推荐方案（A）先做
 X. Other (please specify)
 
-[Answer]:
+[Answer]: A（来自 issue 评论 @epiphany97）
 
 ## Q7. [业务发起人] 本项目的资源是否承诺、是否接受简报中的风险，可否进入需求拆解？
 背景：1.7 Go/No-Go 需确认资源承诺与风险接受度；本项目投入小（S），主要风险是"仅查询能否带来 15% 使用率提升"。
@@ -30,7 +30,7 @@ C. 资源待定，先做轻量需求细化不投入开发
 D. 暂不确定，需进一步讨论
 X. Other (please specify)
 
-[Answer]:
+[Answer]: A（来自 issue 评论 @epiphany97）
 
 ## Q2. [PO] "即将过期"的时间窗口如何设定？
 背景：Intent 说"30 天内即将过期"。窗口是否固定会影响是否需要做可配置参数（能力 C5）。
@@ -40,7 +40,7 @@ C. 支持运营全局可配置窗口（后台配置项）
 D. 暂不确定，按推荐方案（A）先做
 X. Other (please specify)
 
-[Answer]:
+[Answer]: A（来自 issue 评论 @epiphany97）
 
 ## Q3. [PO] 即将过期积分查询返回到什么粒度？
 背景：店员要能告诉顾客"具体哪天过期多少积分"才好提醒。粒度影响响应结构与前端/调用方可用性。
@@ -50,7 +50,7 @@ C. 返回总额 + 最近一笔到期日，不返回逐组明细
 D. 暂不确定，按推荐方案（B）先做
 X. Other (please specify)
 
-[Answer]:
+[Answer]: A（来自 issue 评论 @epiphany97）
 
 ## Q6. [PO] 查询即将过期积分的接口入口形态？
 背景：决定调用方如何获取数据，以及对现有 U1 接口的影响。
@@ -60,7 +60,7 @@ C. 两者都做（独立端点 + balance 附加概要字段）
 D. 暂不确定，按推荐方案（A）先做
 X. Other (please specify)
 
-[Answer]:
+[Answer]: A（来自 issue 评论 @epiphany97）
 
 ## Q5. [架构师] 即将过期积分是否复用 U1 已有的逐笔到期批次（`point_lot`）数据计算？
 背景：U1 的 `point_lot` 已按笔记录 `expire_at`（到期日）、`remaining_points`（剩余量）与 `status`（active）。复用它可直接汇总即将过期积分，无需新建数据模型。
@@ -69,4 +69,4 @@ B. 另建独立的即将过期汇总表/缓存，由定时任务预计算（查�
 C. 暂不确定，按推荐方案（A，直接复用实时计算）先做
 X. Other (please specify)
 
-[Answer]:
+[Answer]: A（来自 issue 评论 @lwjepiphany-maker）
