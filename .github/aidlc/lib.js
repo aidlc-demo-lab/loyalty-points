@@ -8,7 +8,7 @@
  *   2. create({ github, context, core }) 返回的“客户端”：用传入的 octokit（GitHub App 令牌）
  *      调 GraphQL/REST 操作 org Project（字段/选项/迭代）、issue、team 成员校验。
  *
- * 约定（见 CONTRACT.md）：
+ * 约定（见 sample 仓库 docs/contract.md）：
  *   - 字段名、选项名一律从 aidlc.config.json 读取，代码里不硬编码中文选项名。
  *   - Status 字段名固定为 "Status"；状态按 statuses[].key 引用。
  *   - waiting_on / approver_role 的选项带 value，按 value 匹配。
@@ -45,7 +45,9 @@ function markerRegex(template) {
     else if (part === '{stage}') re += '([A-Za-z0-9_-]+)';
     else re += escapeRegExp(part).replace(/\s+/g, '\\s*').replace(/#/g, '#?');
   }
-  return new RegExp(re, 'i');
+  // 模板来自默认分支上的 aidlc.config.json（可信），字面部分已转义；生成的正则只含 \s* / #? / (\d+) 等线性片段，
+  // 没有嵌套量词，不存在 ReDoS 风险。
+  return new RegExp(re, 'i'); // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp
 }
 
 /** 从 PR/issue 正文中解析 AIDLC 标记。返回 { intent, stage, unit }，未出现的为 null。 */

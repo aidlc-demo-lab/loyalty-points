@@ -1,5 +1,4 @@
 # AI-DLC 审批责任（PR 中改到这些路径时，自动请求对应团队 Review）
-# 注意：组织名 aidlc-demo-lab 为沙箱值，bootstrap 生成新项目时会替换为实际 org。
 # 规则自上而下匹配，后面的规则优先级更高。
 # 团队需要对仓库有 write 权限，CODEOWNERS 才会生效。
 

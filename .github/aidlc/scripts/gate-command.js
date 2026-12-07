@@ -2,7 +2,7 @@
 /**
  * gate-command.yml 的处理逻辑：Intent issue 上的 /approve /changes /reject /accept-as-is /done。
  *
- * 规则（见 CONTRACT.md「gate-command.yml 规则」）：
+ * 规则（见 sample 仓库 docs/contract.md「gate-command.yml 规则」）：
  *   1. 读取 Intent 当前 Status → config.gates[status]；不是 Gate → 回复提示。
  *   2. 评论人必须属于 gate.required_teams 中至少一个 team（active 成员）。
  *   3. /approve：按评论人所属 team 打 gate:approved:<team> 标签；全部 required team 齐了才通过：
