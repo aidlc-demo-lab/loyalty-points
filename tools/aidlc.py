@@ -7,7 +7,7 @@
   python tools/aidlc.py run <N>                    # 按 issue #N 当前状态执行下一个 AI 阶段（默认 Kiro）
   python tools/aidlc.py run <N> --dry-run          # 只打印 prompt 和计划执行的 gh/git 操作
   python tools/aidlc.py run <N> --dry-run --offline  # 不连 GitHub，用假 issue 演练
-  python tools/aidlc.py run <N> --agent copilot    # 不调 Kiro，改为指派给 GitHub Copilot（客户 GHEC 环境）
+  python tools/aidlc.py run <N> --agent copilot    # 不调 Kiro，改为指派给 GitHub Copilot（企业 GHEC 环境）
   python tools/aidlc.py finalize <N>               # Copilot 开好产物 PR 后，补标签/标记并把 Intent 推进到 Gate
   python tools/aidlc.py status <N>                 # 查看 issue 在看板上的字段
 
@@ -23,7 +23,8 @@ import re
 import shlex
 import shutil
 import signal
-import subprocess
+# 通过参数列表调用 gh / git / openssl / kiro-cli 等本机 CLI（不使用 shell=True）
+import subprocess  # nosec B404
 import sys
 import threading
 import time
@@ -90,7 +91,7 @@ class Config:
             Path(explicit) if explicit else None,
             Path(os.environ["AIDLC_CONFIG"]) if os.environ.get("AIDLC_CONFIG") else None,
             ROOT / ".github" / "aidlc" / "aidlc.config.json",
-            ROOT.parent / "aidlc-platform" / "config" / "aidlc.config.json",  # 本地 monorepo 开发时
+            ROOT.parent / "platform" / "config" / "aidlc.config.json",  # 在 sample monorepo 中直接运行时
         ]
         for p in candidates:
             if p and p.exists():
@@ -198,7 +199,8 @@ class Shell:
             env = {**os.environ, "GH_TOKEN": self.app_token}
             env.pop("GITHUB_TOKEN", None)
         try:
-            p = subprocess.run(cmd, input=input, text=True, capture_output=True, cwd=cwd, timeout=timeout, env=env,
+            # cmd 由 runner 代码构造（gh / git 与固定子命令），以列表形式执行，不经过 shell
+            p = subprocess.run(cmd, input=input, text=True, capture_output=True, cwd=cwd, timeout=timeout, env=env,  # nosec B603
                                stdin=subprocess.DEVNULL if input is None else None)
         except FileNotFoundError:
             raise RunnerError(f"找不到命令 {cmd[0]}，请先安装。")
@@ -229,6 +231,8 @@ class AppAuth:
         self.app_id = os.environ.get("AIDLC_APP_ID", "").strip()
         self.key_file = os.path.expanduser(os.environ.get("AIDLC_APP_KEY_FILE", "").strip())
         self.api_base = os.environ.get("AIDLC_GITHUB_API", api_base).rstrip("/")
+        if not self.api_base.lower().startswith("https://"):
+            raise RunnerError(f"AIDLC_GITHUB_API 必须是 https:// 地址：{self.api_base}")
         self.token: str | None = None
         self.slug: str | None = None
         self.bot_login: str | None = None
@@ -247,8 +251,12 @@ class AppAuth:
         payload = _b64url(json.dumps({"iat": now_s - 60, "exp": now_s + 540, "iss": iss}).encode())
         signing_input = f"{header}.{payload}".encode()
         try:
-            p = subprocess.run(["openssl", "dgst", "-sha256", "-sign", self.key_file], input=signing_input,
-                               capture_output=True, timeout=30)
+            openssl = shutil.which("openssl")
+            if openssl is None:
+                raise FileNotFoundError("openssl")
+            # 参数列表形式调用（不经过 shell），私钥路径作为单个参数传入
+            p = subprocess.run([openssl, "dgst", "-sha256", "-sign", self.key_file],  # nosec B603
+                               input=signing_input, capture_output=True, timeout=30)
         except FileNotFoundError:
             raise RunnerError("找不到 openssl，无法为 GitHub App 签名 JWT。")
         if p.returncode != 0:
@@ -260,7 +268,8 @@ class AppAuth:
             "Accept": "application/vnd.github+json", "Authorization": f"Bearer {auth}",
             "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "aidlc-runner"})
         try:
-            with urllib.request.urlopen(req, timeout=30) as r:
+            # api_base 已在 __init__ 中校验为 https://，不会打开 file:// 等其他 scheme
+            with urllib.request.urlopen(req, timeout=30) as r:  # nosec B310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
                 return json.loads(r.read().decode() or "{}")
         except urllib.error.HTTPError as e:
             raise RunnerError(f"GitHub App API {method} {path} 失败：HTTP {e.code} {e.read().decode(errors='replace')[:300]}")
@@ -581,11 +590,11 @@ class FakeGitHub(GitHub):
         return {}
 
     def repo(self) -> dict:
-        return {"full": "aidlc-demo-lab/loyalty-points", "url": "https://github.com/aidlc-demo-lab/loyalty-points",
+        return {"full": "your-org/loyalty-points", "url": "https://github.com/your-org/loyalty-points",
                 "default_branch": "main"}
 
     def variable(self, name: str) -> str | None:
-        return os.environ.get(name) or {"AIDLC_PROJECT_OWNER": "aidlc-demo-lab", "AIDLC_PROJECT_NUMBER": "1",
+        return os.environ.get(name) or {"AIDLC_PROJECT_OWNER": "your-org", "AIDLC_PROJECT_NUMBER": "1",
                                          "AIDLC_AI_AGENT": "Kiro"}.get(name)
 
     def project(self) -> dict:
@@ -594,8 +603,8 @@ class FakeGitHub(GitHub):
         for f in self.cfg.data["fields"]:
             fields[f["name"]] = {"id": f"F_{f['key']}", "type": f["type"],
                                  "options": {o["name"]: f"O_{o['name']}" for o in f.get("options", [])}}
-        return {"id": "P_fake", "title": "会员积分系统（offline）", "url": "https://github.com/orgs/aidlc-demo-lab/projects/1",
-                "fields": fields, "owner": "aidlc-demo-lab", "number": 1}
+        return {"id": "P_fake", "title": "会员积分系统（offline）", "url": "https://github.com/orgs/your-org/projects/1",
+                "fields": fields, "owner": "your-org", "number": 1}
 
     def issue(self, number: int) -> Issue:
         cfg = self.cfg
@@ -605,10 +614,10 @@ class FakeGitHub(GitHub):
         values = {"Status": cfg.status_name(self.status_key), cfg.field_name("revision"): 1 if revising else 0,
                   cfg.field_name("ai_agent"): "Kiro"}
         comments = [
-            {"author": "lwjepiphany-maker", "body": RUNNER_MARK.format(stage=stage) + "\n### AI 已完成……",
+            {"author": "engineering-user", "body": RUNNER_MARK.format(stage=stage) + "\n### AI 已完成……",
              "createdAt": "2026-12-03T07:00:00Z", "url": "#"},
-            {"author": "epiphany97", "body": "Q1: B（12 个月过期）", "createdAt": "2026-12-03T07:30:00Z", "url": "#"},
-            {"author": "epiphany97", "body": "/changes 请补充积分过期前的提醒规则", "createdAt": "2026-12-03T08:00:00Z",
+            {"author": "business-user", "body": "Q1: B（12 个月过期）", "createdAt": "2026-12-03T07:30:00Z", "url": "#"},
+            {"author": "business-user", "body": "/changes 请补充积分过期前的提醒规则", "createdAt": "2026-12-03T08:00:00Z",
              "url": "#"},
             {"author": "aidlc-bot[bot]", "body": BOT_MARK + " 已记录修改意见", "createdAt": "2026-12-03T08:00:05Z",
              "url": "#"},
@@ -620,13 +629,13 @@ class FakeGitHub(GitHub):
                                "会员每消费 1 元累积 1 积分；提供 `POST /points/earn` 与 `GET /members/{id}/points`。\n\n"
                                "### 关联用户故事\n- US1.1\n\n### 依赖\n- 无\n\n### 完成定义（DoD）\n- [ ] 接口与测试通过\n\n"
                                "AIDLC-Intent: #1"),
-                         url=f"https://github.com/aidlc-demo-lab/loyalty-points/issues/{number}",
+                         url=f"https://github.com/your-org/loyalty-points/issues/{number}",
                          labels=["aidlc:unit"], comments=comments, parent_number=1, item_id="PVTI_fake", values=values)
         return Issue(number=number, node_id="I_fake", title="会员消费累积积分、积分兑换优惠券",
                      body=("### 业务背景\n门店会员复购率低，希望通过积分激励提升复购。\n\n"
                            "### 期望结果\n会员消费累积积分，积分可兑换优惠券；会员可查询积分余额与明细。\n\n"
                            "### 优先级\n高\n\n### 期望上线时间\n2027-01-31"),
-                     url=f"https://github.com/aidlc-demo-lab/loyalty-points/issues/{number}",
+                     url=f"https://github.com/your-org/loyalty-points/issues/{number}",
                      labels=["aidlc:intent"],
                      comments=comments,
                      parent_number=None, item_id="PVTI_fake", values=values)
@@ -725,7 +734,7 @@ def extract_summary(text: str | None) -> str:
 
 
 def validate_units(text: str | None, max_bolts: int) -> list[str]:
-    """校验 units.json 是否符合 CONTRACT.md 的 schema，返回错误列表。"""
+    """校验 units.json 是否符合自动化契约（sample 仓库 docs/contract.md）中的 schema，返回错误列表。"""
     if text is None:
         return ["缺少 units.json"]
     try:
@@ -921,12 +930,14 @@ def run_kiro(prompt: str, timeout_min: int, model: str | None) -> list[str]:
         raise RunnerError(f"找不到 {cmd[0]}，请先安装并登录 Kiro CLI（kiro-cli login）。")
     info(f"启动 Kiro（超时 {timeout_min} 分钟，工作目录 {ROOT}）……")
     print("-" * 72, flush=True)
-    proc = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    # cmd = [kiro-cli, chat, 固定参数..., prompt]：列表形式执行，prompt 作为单个参数传入，不经过 shell
+    proc = subprocess.Popen(cmd, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,  # nosec B603
                             stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True)
     tail: list[str] = []
 
     def pump() -> None:
-        assert proc.stdout
+        if proc.stdout is None:
+            return
         for line in proc.stdout:
             sys.stdout.write("  | " + line)
             sys.stdout.flush()
@@ -1379,7 +1390,7 @@ def preview_publish_doc(ctx: Ctx, issue: Issue, stage: str, branch: str, out_dir
 
 def copilot_handoff(ctx: Ctx, issue: Issue, stage: str, revision: int, feedback: str, branch: str,
                     out_dir: str | None) -> int:
-    """客户 GHEC 环境：不调 Kiro，在 issue 上贴说明并指派给 Copilot coding agent。"""
+    """企业 GHEC 环境：不调 Kiro，在 issue 上贴说明并指派给 Copilot coding agent。"""
     cfg, gh = ctx.cfg, ctx.gh
     n = issue.number
     st = cfg.stages[stage]
@@ -1498,7 +1509,8 @@ def run_pytest() -> tuple[bool, str]:
     py = python_for_tests()
     step(f"运行测试：{py} -m pytest -q")
     try:
-        p = subprocess.run([py, "-m", "pytest", "-q"], cwd=ROOT, capture_output=True, text=True, timeout=900)
+        # py = 仓库 .venv 中的解释器或 AIDLC_PYTHON 指定的解释器；列表形式执行，不经过 shell
+        p = subprocess.run([py, "-m", "pytest", "-q"], cwd=ROOT, capture_output=True, text=True, timeout=900)  # nosec B603
     except subprocess.TimeoutExpired:
         return False, "pytest 超时（15 分钟）"
     out = (p.stdout + p.stderr).strip()
@@ -1790,7 +1802,7 @@ def build_parser() -> argparse.ArgumentParser:
                 "  python tools/aidlc.py run 7                 # Unit #7：生成代码 + 测试 + PR\n"
                 "  python tools/aidlc.py run 1 --dry-run       # 只看 prompt 和计划操作\n"
                 "  python tools/aidlc.py run 1 --dry-run --offline --fake-status req_ai\n"
-                "  python tools/aidlc.py run 1 --agent copilot # 指派给 GitHub Copilot（客户 GHEC 环境）\n"
+                "  python tools/aidlc.py run 1 --agent copilot # 指派给 GitHub Copilot（企业 GHEC 环境）\n"
                 "  python tools/aidlc.py finalize 1            # Copilot 产物 PR 就绪后推进到 Gate\n"
                 "  python tools/aidlc.py run 1 --manual-push   # 只 commit，人工 git push 后再 publish\n"
                 "  python tools/aidlc.py publish 1             # 手动推送完成后继续\n"

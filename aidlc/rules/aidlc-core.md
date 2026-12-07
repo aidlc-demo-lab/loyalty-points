@@ -69,7 +69,8 @@ X. Other (please specify)
 
 ## 6. 仓库与分支约定（由 runner 负责，AI 不要自己做）
 
-- **不要运行任何 git 命令**（不 commit、不 push、不建分支、不切分支）；也不要调用 `gh`。提交、推送、开 PR、更新看板都由 `tools/aidlc.py` 或 GitHub Actions 完成。
+- **生成阶段产物或代码时，不要运行任何 git 命令**（不 commit、不 push、不建分支、不切分支），也不要调用 `gh`。提交、推送、开 PR、更新看板都由 `tools/aidlc.py` 或 GitHub Actions 完成。
+- 例外：开发者明确要求“驱动看板”（查看状态、运行下一阶段、push 后继续）时，按 `aidlc-board` skill 调用 `tools/aidlc.py` 和只读的 `gh` 命令。即使在这种情况下，也不要自己执行 `git push`、不要发 `/approve` 等审批指令、不要批准 PR 或部署。
 - 文档阶段：只在指定的产物目录 `aidlc-docs/intent-<N>/<stage-dir>/` 内写文件。
 - 代码阶段：只在 `app/` 和 `tests/` 内写文件（确需新增依赖时可修改 `requirements.txt`）。
 - 产物 PR：分支 `aidlc/intent-<N>/<stage>`，标签 `aidlc:artifact` + `ai-generated`，PR body 含 `AIDLC-Intent: #<N>` 与 `AIDLC-Stage: <stage>`。

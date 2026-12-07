@@ -5,6 +5,9 @@
   .kiro/steering/aidlc.md          Kiro steering（front-matter: inclusion: always）
   AGENTS.md                        通用 AI agent 约定（Copilot CLI / coding agent 等会读取）
   .github/copilot-instructions.md  GitHub Copilot 仓库级指令
+  .kiro/skills/<name>/SKILL.md     Kiro（IDE 与 CLI）读取的 Agent Skills
+  .agents/skills/<name>/SKILL.md   GitHub Copilot 与 Kiro CLI 读取的 Agent Skills
+                                   （skill 源文件：aidlc/skills/<name>/SKILL.md）
 
 用法：
   python tools/sync_ai_rules.py          # 生成/覆盖
@@ -18,6 +21,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "aidlc" / "rules" / "aidlc-core.md"
+SKILLS_SOURCE = ROOT / "aidlc" / "skills"
+SKILL_TARGETS = (ROOT / ".kiro" / "skills", ROOT / ".agents" / "skills")
+SKILL_BANNER = (
+    "<!-- 本文件由 tools/sync_ai_rules.py 从 aidlc/skills/{name}/SKILL.md 生成，请勿直接修改。 -->\n"
+)
 
 BANNER = (
     "<!-- 本文件由 tools/sync_ai_rules.py 从 aidlc/rules/aidlc-core.md 生成，请勿直接修改。"
@@ -40,6 +48,23 @@ def render(source_text: str) -> dict[Path, str]:
     }
 
 
+def render_skills() -> dict[Path, str]:
+    """Agent Skills：front-matter 必须在文件开头，生成标记放在 front-matter 之后。"""
+    outputs: dict[Path, str] = {}
+    if not SKILLS_SOURCE.is_dir():
+        return outputs
+    for src in sorted(SKILLS_SOURCE.glob("*/SKILL.md")):
+        name = src.parent.name
+        text = src.read_text(encoding="utf-8")
+        if not text.startswith("---\n"):
+            raise SystemExit(f"[错误] {src} 缺少 front-matter")
+        end = text.index("\n---\n", 4) + 5
+        rendered = text[:end] + SKILL_BANNER.format(name=name) + text[end:]
+        for target in SKILL_TARGETS:
+            outputs[target / name / "SKILL.md"] = rendered
+    return outputs
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="同步 AI 规则文件")
     parser.add_argument("--check", action="store_true", help="只检查生成文件是否最新")
@@ -50,6 +75,7 @@ def main() -> int:
         return 2
 
     outputs = render(SOURCE.read_text(encoding="utf-8"))
+    outputs.update(render_skills())
     stale = []
     for path, content in outputs.items():
         current = path.read_text(encoding="utf-8") if path.exists() else None
