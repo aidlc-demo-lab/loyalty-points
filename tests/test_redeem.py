@@ -7,6 +7,8 @@
 from app.coupon_catalog import get_required_points
 from app.services import points as svc
 
+import pytest
+
 ACCRUE = "/points/accrue"
 BALANCE = "/points/balance"
 LEDGER = "/points/ledger"
@@ -230,3 +232,82 @@ def test_redeem_missing_field_rejected(client):
     resp = client.post(REDEEM, headers=member_headers("r12"),
                        json={"memberId": "r12"})
     assert resp.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# AC3.1.4 / Review#1 幂等键按会员隔离：不同会员用相同 requestId 互不影响
+# ---------------------------------------------------------------------------
+
+def test_redeem_same_request_id_different_members_isolated(client):
+    """Review#1：不同会员使用相同 requestId 时互不影响，各自独立扣分。
+
+    修复前 requestId 全局唯一，会员 B 用会员 A 的 requestId 会命中 A 的兑换结果且 B 不被扣分；
+    修复后幂等键为 (memberId, requestId)，A、B 各自独立成单。
+    """
+    _seed_points(client, "A", "o-A", 300)
+    _seed_points(client, "B", "o-B", 300)
+    shared = "shared-req"
+
+    ra = client.post(REDEEM, headers=member_headers("A"),
+                     json={"memberId": "A", "couponId": COUPON, "requestId": shared})
+    rb = client.post(REDEEM, headers=member_headers("B"),
+                     json={"memberId": "B", "couponId": COUPON, "requestId": shared})
+
+    # 两会员都兑换成功、各扣各的分、兑换记录相互独立。
+    assert ra.status_code == 201 and rb.status_code == 201
+    assert ra.json()["redemptionId"] != rb.json()["redemptionId"]
+
+    bal_a = client.get(BALANCE, headers=member_headers("A"), params={"memberId": "A"})
+    bal_b = client.get(BALANCE, headers=member_headers("B"), params={"memberId": "B"})
+    assert bal_a.json()["balance"] == 100   # B 使用相同 requestId 不影响 A
+    assert bal_b.json()["balance"] == 100   # B 确实被扣分，而非命中 A 的结果
+
+    # 各自的 requestId 仍对本会员幂等：A 重放只返回首次结果、不再扣分。
+    ra2 = client.post(REDEEM, headers=member_headers("A"),
+                      json={"memberId": "A", "couponId": COUPON, "requestId": shared})
+    assert ra2.status_code == 200
+    assert ra2.json()["redemptionId"] == ra.json()["redemptionId"]
+    assert client.get(BALANCE, headers=member_headers("A"),
+                      params={"memberId": "A"}).json()["balance"] == 100
+
+    svc.check_invariants("A")
+    svc.check_invariants("B")
+
+
+# ---------------------------------------------------------------------------
+# Review#2 原子性：确认步骤失败时整笔回滚，积分不被扣减、不留记录
+# ---------------------------------------------------------------------------
+
+def test_redeem_confirm_failure_rolls_back_no_deduction(client, monkeypatch):
+    """Review#2：扣分后确认步骤失败时，兑换事务整体回滚——积分不被扣减、无兑换记录、无 redeem 流水。
+
+    通过注入 _confirm_redemption 抛错模拟确认失败；由于扣分走 consume_fifo(commit=False)
+    与建记录、确认同属一个事务，失败时 rollback 能撤销扣分。
+    """
+    _seed_points(client, "fail1", "o-fail1", 300)
+
+    def _boom(conn, redemption_id, ledger_id):
+        raise RuntimeError("模拟确认步骤失败")
+
+    monkeypatch.setattr(svc, "_confirm_redemption", _boom)
+
+    with pytest.raises(RuntimeError):
+        svc.redeem("fail1", COUPON)
+
+    # 余额未变、无兑换记录、无 redeem 流水、批次剩余量未被扣减。
+    assert svc.get_balance("fail1") == 300
+    conn = svc.get_conn()
+    assert conn.execute(
+        "SELECT COUNT(*) c FROM redemption WHERE member_id='fail1'").fetchone()["c"] == 0
+    assert conn.execute(
+        "SELECT COUNT(*) c FROM ledger_entry WHERE member_id='fail1' AND type='redeem'"
+    ).fetchone()["c"] == 0
+    svc.check_invariants("fail1")
+
+    # 回滚后系统仍可正常兑换（移除故障注入）。
+    monkeypatch.undo()
+    ok = client.post(REDEEM, headers=member_headers("fail1"),
+                     json={"memberId": "fail1", "couponId": COUPON})
+    assert ok.status_code == 201
+    assert ok.json()["balance"] == 100
+    svc.check_invariants("fail1")

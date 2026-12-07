@@ -129,11 +129,16 @@ def consume_fifo(
     entry_type: str,
     ref_id: str | None,
     occurred_at: datetime | None = None,
+    commit: bool = True,
 ) -> dict:
     """统一的 FIFO 批次消耗原语（BR1.6），供兑换/过期/退货回收等后续 Unit 复用。
 
     按 expireAt 升序（同到期按 earnedAt、lotId）扣减各批次 remainingPoints，
     最多扣减到可用余额为止；委托账户减额并写一条带符号（负）流水。
+
+    `commit`（默认 True）为 True 时本原语在成功后自行提交、失败时回滚；为 False 时
+    既不提交也不回滚，由调用方在同一事务内统一提交/回滚（修复 Review#2：使兑换的
+    "建记录 → 扣分 → 确认" 保持原子性，避免扣分先于确认被提交而无法回滚）。
 
     返回 {"consumed": 实际扣减, "shortfall": 欠扣, "balance": 扣减后余额,
           "ledgerId": 流水号或 None}。扣减量为 0 时不写流水、ledgerId 为 None。
@@ -173,8 +178,11 @@ def consume_fifo(
                 ledger_id = _write_ledger(
                     conn, member_id, entry_type, -consumed, balance, ref_id, occurred
                 )
-            conn.commit()
+            if commit:
+                conn.commit()
         except Exception:
+            # commit=False 时由调用方统一回滚；此处回滚是幂等的（二次回滚为 no-op），
+            # 仍回滚以保证原语自身异常不残留半成品状态。
             conn.rollback()
             raise
     logger.info(
@@ -333,12 +341,14 @@ def _find_existing_redemption(
 ) -> sqlite3.Row | None:
     """查找可复用的既有兑换记录（BR2.4 幂等）。
 
-    - 传了 requestId：按 requestId 精确匹配（跨时间有效）。
+    - 传了 requestId：按 (memberId, requestId) 精确匹配（跨时间有效）。幂等键按会员隔离，
+      不同会员即使传入相同 requestId 也互不命中（修复 Review#1）。
     - 未传 requestId：短时间窗口内同 (memberId, couponId) 的最近一条视为重复提交。
     """
     if request_id:
         return conn.execute(
-            "SELECT * FROM redemption WHERE request_id = ?", (request_id,)
+            "SELECT * FROM redemption WHERE member_id = ? AND request_id = ?",
+            (member_id, request_id),
         ).fetchone()
     cutoff = (datetime.now() - timedelta(seconds=REDEEM_DEDUP_WINDOW_SECONDS)).isoformat()
     return conn.execute(
@@ -348,11 +358,29 @@ def _find_existing_redemption(
     ).fetchone()
 
 
+def _confirm_redemption(
+    conn: sqlite3.Connection, redemption_id: int, ledger_id: int | None
+) -> None:
+    """确认兑换：把 pending 记录置为 confirmed 并关联流水号。
+
+    单独成函数便于测试注入故障，以验证"确认步骤失败时整笔事务回滚、积分不被扣减"
+    （Review#2 的原子性测试）。
+    """
+    conn.execute(
+        "UPDATE redemption SET status = 'confirmed', ledger_id = ? "
+        "WHERE redemption_id = ?",
+        (ledger_id, redemption_id),
+    )
+
+
 def redeem(member_id: str, coupon_id: str, request_id: str | None = None) -> dict:
     """积分兑换优惠券（BR2.1–BR2.5 / AC3.1.*）。
 
     返回 {"redemptionId", "pointsSpent", "balance", "couponId", "status", "idempotent"}。
     余额不足抛 RedemptionError('积分不足', 400)；券不存在抛 RedemptionError(404)。
+
+    原子性（Review#2）：建兑换记录 → 调 FIFO 扣分（commit=False）→ 确认，三步在同一
+    事务内一次性提交；任一步失败则整笔回滚，积分不会被扣减、不留半成品记录。
     """
     required = get_required_points(coupon_id)  # BR2.1
     if required is None:
@@ -387,23 +415,18 @@ def redeem(member_id: str, coupon_id: str, request_id: str | None = None) -> dic
             )
             redemption_id = int(cur.lastrowid)
 
-            # BR2.3 扣分走 U1 统一 FIFO 原语（_WRITE_LOCK 为可重入锁，可嵌套）。
+            # BR2.3 扣分走 U1 统一 FIFO 原语；commit=False 让扣分与建记录、确认共用同一事务，
+            # 由本函数在三步都成功后统一提交（_WRITE_LOCK 为可重入锁，可嵌套）。
             result = consume_fifo(
-                member_id, required, "redeem", ref_id=str(redemption_id)
+                member_id, required, "redeem", ref_id=str(redemption_id), commit=False
             )
             # 余额已在上面校验充足，FIFO 必然足额扣减。
             if result["consumed"] != required:
                 raise RedemptionError("扣分异常：可用批次不足以覆盖所需积分", 500)
 
-            conn.execute(
-                "UPDATE redemption SET status = 'confirmed', ledger_id = ? "
-                "WHERE redemption_id = ?",
-                (result["ledgerId"], redemption_id),
-            )
+            _confirm_redemption(conn, redemption_id, result["ledgerId"])
+            # 建记录 → 扣分 → 确认 一次性提交，保证原子性。
             conn.commit()
-        except RedemptionError:
-            conn.rollback()
-            raise
         except Exception:
             conn.rollback()
             raise
