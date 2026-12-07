@@ -69,7 +69,7 @@ module.exports = async ({ github, context, core }) => {
       `卡片已加入看板 [${project.title}](${project.url})，当前位于「${intake.name}」。`,
       '',
       '**接下来会发生什么**',
-      `1. 开发者在本地运行 \`python tools/aidlc.py run ${issue.number}\`，AI 会生成立项分析（意图陈述、范围、立项简报），并可能提出澄清问题。`,
+      `1. 开发者在 IDE 中对 AI 说「跑 Intent #${issue.number} 的下一阶段」（\`aidlc-board\` skill；也可直接运行 \`python3 tools/aidlc.py run ${issue.number}\`），AI 会生成立项分析（意图陈述、范围、立项简报），并可能提出澄清问题。`,
       '2. AI 提交产物 PR 后，卡片进入「👤 Go/No-Go」，请业务发起人阅读产物后在**本 issue** 下评论：',
       '   - `/approve` 同意立项　·　`/changes <修改意见>` 要求修改　·　`/reject` 否决',
       '3. 后续的需求评审、设计评审也都在本 issue 下用同样的指令完成，全程留痕。',
