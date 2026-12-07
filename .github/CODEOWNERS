@@ -4,6 +4,12 @@
 
 # 自动化与仓库配置 → 架构师
 /.github/                               @aidlc-demo-lab/aidlc-architects
+# 平台本身：AI 规则、skill、执行脚本与 prompt 的修改同样由架构师审批
+/AGENTS.md                              @aidlc-demo-lab/aidlc-architects
+/aidlc/                                 @aidlc-demo-lab/aidlc-architects
+/.kiro/                                 @aidlc-demo-lab/aidlc-architects
+/.agents/                               @aidlc-demo-lab/aidlc-architects
+/tools/                                 @aidlc-demo-lab/aidlc-architects
 
 # Ideation 产物（立项分析）→ 业务发起人
 /aidlc-docs/*/ideation/                 @aidlc-demo-lab/aidlc-business
