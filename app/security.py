@@ -75,6 +75,20 @@ def authorize_accrual(principal: Principal) -> None:
         )
 
 
+def authorize_redeem(principal: Principal, member_id: str) -> None:
+    """兑换端点：仅会员本人可兑换自己的积分（FR8.2、AC7.1.2）。"""
+    if principal.role != "member":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="仅会员（member 角色）可兑换积分",
+        )
+    if principal.subject_id != member_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="会员仅能为本人兑换积分",
+        )
+
+
 def authorize_read(principal: Principal, member_id: str) -> bool:
     """查询类端点的可见性校验。
 

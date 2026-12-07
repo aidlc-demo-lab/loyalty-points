@@ -7,7 +7,7 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 
 from app.schemas import (
     AccrueRequest,
@@ -15,11 +15,14 @@ from app.schemas import (
     BalanceResponse,
     LedgerItem,
     LedgerResponse,
+    RedeemRequest,
+    RedeemResponse,
 )
 from app.security import (
     Principal,
     authorize_accrual,
     authorize_read,
+    authorize_redeem,
     get_principal,
     mask_member_id,
 )
@@ -51,6 +54,33 @@ def accrue(
         balance=result["balance"],
         ledgerId=result["ledgerId"],
         expireAt=result["expireAt"],
+    )
+
+
+@router.post("/redeem", response_model=RedeemResponse, status_code=status.HTTP_201_CREATED)
+def redeem(
+    req: RedeemRequest,
+    response: Response,
+    principal: Principal = Depends(get_principal),
+):
+    """POST /points/redeem —— 会员用积分兑换优惠券。
+
+    覆盖 US3.1 / AC3.1.1–AC3.1.5、US7.1。首次兑换返回 201，幂等命中返回 200；
+    余额不足返回 400『积分不足』，券不存在返回 404。
+    """
+    authorize_redeem(principal, req.memberId)
+    try:
+        result = svc.redeem(req.memberId, req.couponId, req.requestId)
+    except svc.RedemptionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc))
+    # 幂等命中（重复提交）返回 200，首次兑换返回 201。
+    response.status_code = (
+        status.HTTP_200_OK if result["idempotent"] else status.HTTP_201_CREATED
+    )
+    return RedeemResponse(
+        redemptionId=result["redemptionId"],
+        pointsSpent=result["pointsSpent"],
+        balance=result["balance"],
     )
 
 

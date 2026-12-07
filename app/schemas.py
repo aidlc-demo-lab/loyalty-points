@@ -27,6 +27,21 @@ class AccrueResponse(BaseModel):
     expireAt: datetime
 
 
+class RedeemRequest(BaseModel):
+    """POST /points/redeem 入参（U2）。"""
+
+    memberId: str = Field(min_length=1, description="会员标识")
+    couponId: str = Field(min_length=1, description="优惠券标识，所需积分由券目录提供")
+    # 幂等键，可选；缺省时按 (memberId, couponId) 短时间窗口去重（Q12=A）。
+    requestId: str | None = Field(default=None, min_length=1, description="幂等键，可选")
+
+
+class RedeemResponse(BaseModel):
+    redemptionId: int
+    pointsSpent: int
+    balance: int
+
+
 class BalanceResponse(BaseModel):
     memberId: str
     balance: int
