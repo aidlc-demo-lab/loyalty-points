@@ -1514,6 +1514,8 @@ def run_pytest() -> tuple[bool, str]:
     except subprocess.TimeoutExpired:
         return False, "pytest 超时（15 分钟）"
     out = (p.stdout + p.stderr).strip()
+    # 测试输出会进入 PR 描述：去掉本机绝对路径（仓库根目录、用户主目录），避免泄露本机用户名与目录结构
+    out = out.replace(str(ROOT) + os.sep, "").replace(str(ROOT), ".").replace(str(Path.home()), "~")
     tail = "\n".join(out.splitlines()[-60:])
     print(tail)
     if p.returncode == 0:
