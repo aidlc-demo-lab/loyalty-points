@@ -61,7 +61,7 @@ module.exports = async ({ github, context, core }) => {
       await aidlc.setField(itemId, 'revision', revision + 1);
       await aidlc.setField(itemId, 'gate_decision', 'Changes Requested');
       await aidlc.comment(M, `🔁 @${context.payload.review.user.login} 在 PR #${pr.number} 要求修改（Revision #${revision + 1}）。\n\n`
-        + `**下一步**：开发者运行 \`python tools/aidlc.py run ${M}\`，AI 将根据 Review 意见修订代码并更新 PR。`);
+        + `**下一步**：开发者在 IDE 中对 AI 说「按 Review 意见修订 Unit #${M}」（\`aidlc-board\` skill；也可直接运行 \`python3 tools/aidlc.py run ${M}\`），AI 将根据 Review 意见修订代码并更新 PR。`);
     } else if (state === 'approved') {
       await aidlc.setField(itemId, 'gate_decision', 'Approved');
     } else {

@@ -1406,7 +1406,7 @@ def copilot_handoff(ctx: Ctx, issue: Issue, stage: str, revision: int, feedback:
         prompt = doc_prompt(ctx, issue, stage, revision, feedback, [], prior)
         deliver = [cfg.marker("pr_marker_intent", number=n), cfg.marker("pr_marker_stage", stage=stage)]
         scope = f"只修改 `{out_dir}/`"
-        after = f"Copilot 开 PR 后，开发者运行 `python tools/aidlc.py finalize {n}` 把 Intent 推进到 Gate。"
+        after = f"Copilot 开 PR 后，开发者在 IDE 中对 AI 说「Copilot 的 PR 好了，继续 #{n}」（`aidlc-board` skill；也可直接运行 `python3 tools/aidlc.py finalize {n}`），把 Intent 推进到 Gate。"
     body = "\n".join([
         RUNNER_MARK.format(stage=stage) if stage != "code" else "<!-- aidlc-runner stage=code -->",
         f"### @copilot 请执行 AI-DLC 阶段：{st['aidlc_stages']}",
@@ -1645,8 +1645,8 @@ def publish_code_pr(ctx: Ctx, issue: Issue, d: dict, pr: dict | None) -> None:
         f"- 测试：{'pytest 全部通过' if passed else 'pytest **失败**，PR 为 draft，需要开发者介入'}",
         f"- 改动 {len(files)} 个文件",
         "",
-        "**下一步**：开发负责人在 PR 上 Review（Approve 后合并；Request changes 后重新运行 "
-        f"`python tools/aidlc.py run {n}`）。",
+        "**下一步**：开发负责人在 PR 上 Review（Approve 后合并；Request changes 后，开发者在 IDE 中对 AI 说"
+        f"「按 Review 意见修订 Unit #{n}」，由 `aidlc-board` skill 修订）。",
     ]))
     print(f"\n完成：Unit #{n} 代码 PR {pr['url']}（测试{'通过' if passed else '失败'}）")
 
@@ -1706,7 +1706,25 @@ def setup_identity(ctx: Ctx) -> None:
     info(f"AI 身份：{app.bot_login}（commit 作者 {app.bot_email}）")
 
 
+def pending_hint(n: int) -> str | None:
+    """本地有“已提交、等待 push/publish”的记录时返回提示（手动推送模式的中间状态）。"""
+    path = pending_path(n)
+    if not path.exists():
+        return None
+    try:
+        d = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    branch = d.get("branch", "?")
+    return (f"#{n} 已在本地生成并提交（分支 {branch}），正在等待推送和发布：\n"
+            f"  1. 如尚未推送：git push -u origin {branch}\n"
+            f"  2. 推送后：python3 tools/aidlc.py publish {n}")
+
+
 def cmd_run(args: argparse.Namespace) -> int:
+    hint = pending_hint(args.number)
+    if hint and not getattr(args, "dry_run", False):
+        raise RunnerError(hint + "\n不要重新运行 run，以免重复生成。")
     ctx = make_ctx(args)
     step(f"读取 issue #{args.number} 与看板状态")
     issue = ctx.gh.issue(args.number)
@@ -1783,6 +1801,10 @@ def cmd_status(args: argparse.Namespace) -> int:
                 v = f"{v}（{cfg.option_value(key, v)}）" if v else v
             print(f"  {name:<16} {v if v not in (None, '') else '—'}")
     status = current_status(ctx, issue)
+    hint = pending_hint(issue.number)
+    if hint:
+        print("\n下一步（待发布）：" + hint)
+        return 0
     if issue.kind == "intent" and status in DOC_STAGE_BY_STATUS:
         print(f"\n下一步：python tools/aidlc.py run {issue.number}   # AI 执行 {DOC_STAGE_BY_STATUS[status]} 阶段")
     elif issue.kind == "unit" and status == "build_ai":

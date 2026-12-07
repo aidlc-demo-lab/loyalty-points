@@ -86,9 +86,9 @@ module.exports = async ({ github, context, core }) => {
   function nextStepHint(newStatus, units) {
     const stage = Object.entries(cfg.stages).find(([, s]) => s.ai_status === newStatus);
     if (newStatus === 'build_ai' && units && units.length) {
-      return ['**下一步**：开发者为每个 Unit 运行 AI 代码生成：', ...units.map((u) => `- \`python tools/aidlc.py run ${u.number}\`　${u.title}`)].join('\n');
+      return ['**下一步**：开发者在 IDE 中对 AI 说「为 Unit #<编号> 生成代码」（`aidlc-board` skill），依次处理以下 Unit：', ...units.map((u) => `- #${u.number}　${u.title}`)].join('\n');
     }
-    if (stage) return `**下一步**：开发者在本地运行 \`python tools/aidlc.py run ${N}\`，AI 将生成「${stage[0]}」阶段产物（${stage[1].aidlc_stages}）。`;
+    if (stage) return `**下一步**：开发者在 IDE 中对 AI 说「跑 Intent #${N} 的下一阶段」（\`aidlc-board\` skill；也可直接运行 \`python3 tools/aidlc.py run ${N}\`），AI 将生成「${stage[0]}」阶段产物（${stage[1].aidlc_stages}）。`;
     if (newStatus === 'done') return '**流程结束** ✅';
     return '';
   }
@@ -147,7 +147,7 @@ module.exports = async ({ github, context, core }) => {
       const pr = await findArtifactPr();
       if (!pr) {
         await reply(`❌ 未找到产物 PR（head 分支 \`${artifactBranch}\`，状态 open），无法通过 Gate。\n\n`
-          + `请先运行 \`python tools/aidlc.py run ${N}\` 生成产物 PR，再重新 \`${cmd.command}\`。`);
+          + `请开发者先在 IDE 中对 AI 说「跑 Intent #${N} 的下一阶段」（\`aidlc-board\` skill）生成产物 PR，再重新 \`${cmd.command}\`。`);
         return;
       }
       // 设计评审：合并前先校验 units.json，避免合并后才发现格式错误
@@ -303,7 +303,7 @@ module.exports = async ({ github, context, core }) => {
         '',
         `**修改意见**：${cmd.reason || '（未填写，建议用 `/changes <具体意见>` 说明）'}`,
         '',
-        `**下一步**：开发者重新运行 \`python tools/aidlc.py run ${N}\`，AI 会读取上述意见修订产物并更新 PR。`,
+        `**下一步**：开发者在 IDE 中对 AI 说「按修改意见修订 Intent #${N}」（\`aidlc-board\` skill；也可直接运行 \`python3 tools/aidlc.py run ${N}\`），AI 会读取上述意见修订产物并更新 PR。`,
         revision + 1 >= cfg.accept_as_is_after_revisions ? `\n> 已修订 ${revision + 1} 轮，下次评审时可使用 \`/accept-as-is\` 接受现状。` : '',
       ].join('\n'));
       return;
