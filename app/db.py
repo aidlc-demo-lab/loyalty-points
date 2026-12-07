@@ -71,6 +71,20 @@ CREATE TABLE IF NOT EXISTS order_accrual (
     occurred_at    TEXT NOT NULL,
     created_at     TEXT NOT NULL
 );
+
+-- Redemption：兑换记录（RedemptionService 拥有，U2）。
+-- request_id 唯一约束为幂等兜底（ADR-005，Q12=A）；缺省去重按 (member_id, coupon_id) 短窗。
+CREATE TABLE IF NOT EXISTS redemption (
+    redemption_id  INTEGER PRIMARY KEY AUTOINCREMENT,
+    member_id      TEXT NOT NULL,
+    coupon_id      TEXT NOT NULL,
+    points_spent   INTEGER NOT NULL,
+    request_id     TEXT UNIQUE,
+    status         TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('pending','confirmed')),
+    ledger_id      INTEGER,
+    created_at     TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_redemption_dedup ON redemption (member_id, coupon_id, created_at DESC);
 """
 
 
@@ -102,6 +116,7 @@ def reset_db() -> None:
             DROP TABLE IF EXISTS ledger_entry;
             DROP TABLE IF EXISTS point_lot;
             DROP TABLE IF EXISTS order_accrual;
+            DROP TABLE IF EXISTS redemption;
             """
         )
         init_db(conn)

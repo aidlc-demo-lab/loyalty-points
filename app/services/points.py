@@ -20,9 +20,10 @@ import calendar
 import logging
 import math
 import sqlite3
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 
+from app.coupon_catalog import get_required_points
 from app.db import _WRITE_LOCK, get_conn
 from app.security import mask_member_id
 
@@ -31,9 +32,21 @@ logger = logging.getLogger("loyalty")
 DEFAULT_RATE = Decimal("1.0")
 EXPIRY_MONTHS = 12
 
+# 兑换缺省幂等去重窗口（秒）：未传 requestId 时，短窗内同 (memberId, couponId)
+# 的重复提交视为同一次兑换，不重复扣分（ADR-005，Q12=A）。
+REDEEM_DEDUP_WINDOW_SECONDS = 60
+
 
 class AccrualError(Exception):
     """累积相关的业务错误（如字段非法），由路由转换为 HTTP 错误。"""
+
+
+class RedemptionError(Exception):
+    """兑换相关的业务错误，携带 HTTP 状态码与中文信息，由路由转换为 HTTP 错误。"""
+
+    def __init__(self, message: str, status_code: int = 400) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def add_months(dt: datetime, months: int) -> datetime:
@@ -286,6 +299,145 @@ def accrue(member_id: str, order_id: str, amount: Decimal, occurred_at: datetime
         "ledgerId": ledger_id,
         "expireAt": expire_iso,
         "idempotent": False,
+    }
+
+
+# --------------------------------------------------------------------------
+# RedemptionService：兑换编排（U2）
+# --------------------------------------------------------------------------
+# 业务规则（功能设计 3.1）：
+# - BR2.1 所需积分由券目录按 couponId 提供；券不存在则拒绝（不扣减、不记录）。
+# - BR2.2 可用余额 < 所需积分 → 拒绝并返回『积分不足』，不扣减、不生成记录（AC3.1.2）。
+# - BR2.3 余额充足 → 走 U1 的 consume_fifo 原语按最早到期批次扣分，写 redeem 流水
+#         （points 负、带 balanceAfter），生成 Redemption 记录（AC3.1.1/3.1.3）。
+# - BR2.4 幂等：以 requestId 为幂等键，缺省时按 (memberId, couponId) 短窗去重，
+#         重复提交返回首次结果、不重复扣分（AC3.1.4）。
+# - BR2.5 仅生成兑换记录/券标识，不做券发放与核销（AC3.1.5）。
+# - 约束：扣分必须走 U1 统一 FIFO 原语，禁止自行实现扣减；余额不为负。
+
+
+def _redemption_to_result(row: sqlite3.Row, idempotent: bool) -> dict:
+    """把 redemption 行转为对外结果，balance 取当前余额。"""
+    return {
+        "redemptionId": int(row["redemption_id"]),
+        "pointsSpent": int(row["points_spent"]),
+        "balance": get_balance(row["member_id"]),
+        "couponId": row["coupon_id"],
+        "status": row["status"],
+        "idempotent": idempotent,
+    }
+
+
+def _find_existing_redemption(
+    conn: sqlite3.Connection, member_id: str, coupon_id: str, request_id: str | None
+) -> sqlite3.Row | None:
+    """查找可复用的既有兑换记录（BR2.4 幂等）。
+
+    - 传了 requestId：按 requestId 精确匹配（跨时间有效）。
+    - 未传 requestId：短时间窗口内同 (memberId, couponId) 的最近一条视为重复提交。
+    """
+    if request_id:
+        return conn.execute(
+            "SELECT * FROM redemption WHERE request_id = ?", (request_id,)
+        ).fetchone()
+    cutoff = (datetime.now() - timedelta(seconds=REDEEM_DEDUP_WINDOW_SECONDS)).isoformat()
+    return conn.execute(
+        "SELECT * FROM redemption WHERE member_id = ? AND coupon_id = ? "
+        "AND created_at >= ? ORDER BY redemption_id DESC LIMIT 1",
+        (member_id, coupon_id, cutoff),
+    ).fetchone()
+
+
+def redeem(member_id: str, coupon_id: str, request_id: str | None = None) -> dict:
+    """积分兑换优惠券（BR2.1–BR2.5 / AC3.1.*）。
+
+    返回 {"redemptionId", "pointsSpent", "balance", "couponId", "status", "idempotent"}。
+    余额不足抛 RedemptionError('积分不足', 400)；券不存在抛 RedemptionError(404)。
+    """
+    required = get_required_points(coupon_id)  # BR2.1
+    if required is None:
+        raise RedemptionError(f"优惠券不存在：{coupon_id}", 404)
+
+    conn = get_conn()
+    with _WRITE_LOCK:
+        # BR2.4 幂等命中：直接返回首次结果，不重复扣分。
+        existing = _find_existing_redemption(conn, member_id, coupon_id, request_id)
+        if existing is not None:
+            logger.info(
+                "兑换幂等命中 member=%s coupon=%s", mask_member_id(member_id), coupon_id
+            )
+            return _redemption_to_result(existing, idempotent=True)
+
+        # BR2.2 余额校验：不足则拒绝，此前未做任何写入，故不扣减、不生成记录。
+        if get_balance(member_id) < required:
+            logger.info(
+                "兑换被拒（积分不足）member=%s coupon=%s 需=%d",
+                mask_member_id(member_id), coupon_id, required,
+            )
+            raise RedemptionError("积分不足", 400)
+
+        try:
+            # 先建兑换记录（pending），用 redemptionId 作为流水 refId 关联。
+            now = _now_iso()
+            cur = conn.execute(
+                "INSERT INTO redemption "
+                "(member_id, coupon_id, points_spent, request_id, status, created_at) "
+                "VALUES (?, ?, ?, ?, 'pending', ?)",
+                (member_id, coupon_id, required, request_id, now),
+            )
+            redemption_id = int(cur.lastrowid)
+
+            # BR2.3 扣分走 U1 统一 FIFO 原语（_WRITE_LOCK 为可重入锁，可嵌套）。
+            result = consume_fifo(
+                member_id, required, "redeem", ref_id=str(redemption_id)
+            )
+            # 余额已在上面校验充足，FIFO 必然足额扣减。
+            if result["consumed"] != required:
+                raise RedemptionError("扣分异常：可用批次不足以覆盖所需积分", 500)
+
+            conn.execute(
+                "UPDATE redemption SET status = 'confirmed', ledger_id = ? "
+                "WHERE redemption_id = ?",
+                (result["ledgerId"], redemption_id),
+            )
+            conn.commit()
+        except RedemptionError:
+            conn.rollback()
+            raise
+        except Exception:
+            conn.rollback()
+            raise
+
+    logger.info(
+        "兑换成功 member=%s coupon=%s redemption=%d pointsSpent=%d balance=%d",
+        mask_member_id(member_id), coupon_id, redemption_id, required, result["balance"],
+    )
+    return {
+        "redemptionId": redemption_id,
+        "pointsSpent": required,
+        "balance": result["balance"],
+        "couponId": coupon_id,
+        "status": "confirmed",
+        "idempotent": False,
+    }
+
+
+def get_redemption(redemption_id: int) -> dict | None:
+    """读取一条兑换记录（测试/对账用），无则返回 None。"""
+    conn = get_conn()
+    row = conn.execute(
+        "SELECT * FROM redemption WHERE redemption_id = ?", (redemption_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    return {
+        "redemptionId": int(row["redemption_id"]),
+        "memberId": row["member_id"],
+        "couponId": row["coupon_id"],
+        "pointsSpent": int(row["points_spent"]),
+        "requestId": row["request_id"],
+        "status": row["status"],
+        "ledgerId": row["ledger_id"],
     }
 
 
